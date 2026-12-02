@@ -66,11 +66,14 @@ app = FastAPI(title="SoWhen? assistant", lifespan=lifespan)
 def _check_token(authorization):
     if not API_TOKEN:
         return
-    token = (authorization or "").strip()
-    if token.lower().startswith("bearer "):
-        token = token[7:].strip()
+    token = (authorization or "").strip().strip("\"'")
+    # Swagger ajoute lui-même « Bearer » : on tolère un préfixe déjà saisi.
+    while token.lower().startswith("bearer "):
+        token = token[7:].strip().strip("\"'")
     if not hmac.compare_digest(token.encode(), API_TOKEN.encode()):
-        raise HTTPException(status_code=401, detail="jeton invalide")
+        raise HTTPException(
+            status_code=401,
+            detail="jeton invalide — saisir le jeton seul, sans « Bearer »")
 
 
 def _clean_history(messages):
