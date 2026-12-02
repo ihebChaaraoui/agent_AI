@@ -1,0 +1,681 @@
+# -*- coding: utf-8 -*-
+"""RAG + génération via llama-server (base Q4_K_M + adapter LoRA v5).
+
+Trois niveaux de réponse, pour une discussion naturelle sans perdre le garde-fou :
+  - extraits pertinents (cos >= --min-score)   -> réponse ancrée + sources ;
+  - extraits limites (cos >= --soft-min-score) -> réponse prudente, ancrée ;
+  - rien de pertinent                          -> réponse libre et honnête, sans
+    refus sec : le modèle dit qu'il n'a pas l'info et propose une alternative.
+
+L'historique (mode interactif) est transmis au modèle : on peut enchaîner
+« et vos clients ? », « et en XR ? » sans répéter le sujet.
+
+Usage :
+    python -m sowhen.chat_gguf              (mode interactif dans la console)
+    python -m sowhen.chat_gguf "Quels sont les domaines d'expertise de SoWhen ?"
+    python -m sowhen.chat_gguf --base "…"   (sans LoRA, pour comparer)
+"""
+
+import argparse
+import json
+import re
+import sys
+import threading
+import unicodedata
+import urllib.request
+
+from . import config
+from .gguf_client import (build_messages, check_numbers, healthy, post, start_server,
+                          url)
+from .rag import get_embedder, load_rag, retrieve
+
+
+# Budget approximatif du bloc d'extraits : le serveur tourne avec -c 4096 et
+# répond 500 (contexte dépassé) au-delà. ~3,5 caractères par token en français,
+# on garde de la marge pour l'invite système, l'historique et la génération.
+CONTEXT_CHAR_BUDGET = 8000
+SOFT_MIN_SCORE = 0.52
+HISTORY_TURNS = 3
+
+# Salutations, remerciements, questions sur soi-même : hors périmètre du RAG, sans
+# quoi « bonjour » tombe sous le seuil 0,61 et le garde-fou refuse de discuter.
+_FACTUAL = re.compile(
+    r"\b(sowhen|so when|service|expertis|client|projet|prix|budget|tarif|technolog|"
+    r"realisation|chiffre|equipe|fondateur|unreal|3d|xr|metier|histoire|annee|"
+    r"ia|ai|vr|ar|iot|intelligence artificielle|realite virtuelle|realite augmentee|"
+    r"objets connectes)")
+_IDENTITY = [re.compile(p) for p in (
+    r"\bcomment (ca )?va\b|\bca va\b",
+    r"\bqui (es|etes) ?-?(tu|vous)\b|\btu es qui\b|\bt es qui\b|\bqui t es\b",
+    r"\bqui (est|es) ?-?tu\b|\bc est qui (toi|vous)\b|\bqui c est toi\b",
+    r"\bton role\b|\bquel est ton role\b|\bton but\b|\bton nom\b",
+    r"\bcomment (tu )?t appelles\b|\bcomment t appelles tu\b",
+    r"\btu (peux|sais) faire quoi\b|\bque (peux|sais) tu faire\b|\btu sers a quoi\b",
+    r"\bpresente[- ]toi\b|\bintroduis toi\b",
+    r"\btu es (un|une|le|la) (assistant|bot|ia|modele)\b",
+    r"\bc est quoi ton (role|job|boulot)\b",
+    r"\bcomment (tu )?(marches|fonctionnes)\b",
+    r"\bqu est ce que tu es\b",
+    r"\bque fais tu\b|\bqu est ce que tu fais\b|\btu fais quoi\b",
+    r"\bwho (are|r) (you|u)\b|\bwhat are you\b|\byour name\b",
+    r"\bintroduce yourself\b|\bwhat do you do\b|\bwhat can you do\b",
+    r"\bhow do you work\b|\bwhat s your (role|job)\b",
+)]
+# Identité japonaise : motifs sur le texte brut (la normalisation retire le CJK).
+_IDENTITY_JA = [re.compile(p) for p in (
+    r"あなたは誰", r"あなたはだれ", r"君は誰", r"お前は誰",
+    r"あなたの名前", r"自己紹介",
+)]
+_COURTESY = re.compile(r"\b(merci|thanks|au revoir|bye|a plus|bonne journee)\b")
+_COURTESY_JA = re.compile(r"ありがとう|さようなら|またね|おやすみ")
+_GREETING_PREFIX = re.compile(
+    r"^\s*(bonjour|salut|bonsoir|hello|hey|coucou|hi|yo|slt)\b[\s,.:;!?-]*",
+    re.IGNORECASE)
+_GREETING_PREFIX_JA = re.compile(
+    r"^\s*(こんにちは|こんばんは|おはよう(?:ございます)?|はじめまして|やあ)[\s、。!?！？]*")
+
+# Hors périmètre : on ne laisse pas le modèle générer. Le LoRA « complète » des
+# sujets inconnus (« c quoi l'heur » -> définition inventée de LHEUR, « PSG »
+# rattaché à SoWhen?), donc la réponse est fixe et honnête.
+_OUT_OF_SCOPE = (
+    "Je n'ai pas cette information dans les données officielles de SoWhen?, et je "
+    "préfère ne pas répondre plutôt que d'inventer. Je réponds uniquement aux "
+    "questions sur SoWhen? : services, expertises, réalisations, technologies."
+)
+_OUT_OF_SCOPE_EN = (
+    "I don't have that information in SoWhen?'s official data, and I'd rather not "
+    "answer than invent something. I only answer questions about SoWhen?: "
+    "services, expertise, projects and technologies."
+)
+_OUT_OF_SCOPE_JA = (
+    "SoWhen? の公式データにはその情報がないため、推測を避けてお答えしません。"
+    "SoWhen? のサービス、専門分野、実績、技術についてのみお答えします。"
+)
+
+# « qui est X » : le LoRA invente volontiers une identité (« Jean-Luc Mélenchon
+# cofondateur », « Disney de SoWhen? »). Seuls les membres de l'équipe SoWhen?
+# peuvent être décrits ; toute autre personne/entité reçoit une réponse fixe.
+_WHO = re.compile(
+    r"\b(qui est|c est qui|c qui|qui c est|kest qui|keski|"
+    r"who is|who s|who are|who was)\b")
+_DEF_LIKE = re.compile(
+    r"\b(qu est ce que|c est quoi|qui est|que fait|parle\w*|presente\w*|"
+    r"who is|what is)\b")
+_TEAM = re.compile(r"\b(mohamed|marouene|freddy|kone)\b")
+_SOWHEN_MARK = re.compile(
+    r"\b(sowhen|so when|vos|votre|vous|studio|agence|chez vous|your|you|company)\b")
+_UNKNOWN_PERSON = (
+    "Je ne peux pas décrire cette personne ou cette entité à partir des données "
+    "officielles de SoWhen? : elles ne contiennent pas de fiche à son sujet. Je "
+    "peux vous parler des clients, réalisations et technologies de SoWhen?."
+)
+_UNKNOWN_PERSON_EN = (
+    "I can't describe that person or entity from SoWhen?'s official data: there is "
+    "no record about them. I can tell you about SoWhen?'s clients, projects and "
+    "technologies."
+)
+_UNKNOWN_PERSON_JA = (
+    "SoWhen? の公式データにこの人物・組織の記録がないため、説明できません。"
+    "SoWhen? のクライアント、実績、技術についてお話しできます。"
+)
+
+# Entités citées dans le corpus (fiches clients, « Qui est X ? ») : autorisées à
+# l'identité, contrairement aux inconnus. Un rôle n'est jamais supposé : il doit
+# figurer dans les extraits (contrôle après génération).
+_CITED = re.compile(
+    r"\b(alstom|disney|melenchon|valeo|michelin|hp france|flexis|lvmh|livi|"
+    r"jeannette|annalisa de simone|fer chan|virginie ferret|cacciuttolo|"
+    r"pappy metal|safety bus|mathieu pradat|tournemire|alexis bonnet|"
+    r"yuliya gubkina)\b")
+_CITED_RAW = re.compile(_CITED.pattern, re.IGNORECASE)
+_ROLE_QUERY = re.compile(
+    r"\b(ceo|pdg|fondateur|fondatrice|directeur|directrice|president|patron|"
+    r"createur|createurs|founder|director|manager|owner|chief|boss|"
+    r"cto|cfo|chairman)\b")
+_ROLE_WORDS = re.compile(
+    r"\b(cofondateur|cofondatrice|fondateur|fondatrice|ceo|pdg|president|"
+    r"directeur|directrice|patron|createur|createurs|leader|leaders|responsable|"
+    r"realisateur|realisatrice|artiste|peintre|acteur|actrice|comedien|"
+    r"journaliste|founder|director|manager|owner|artist|painter|actor|"
+    r"actress|journalist|chief)\b")
+_ENTITY_RULE = (
+    "\n\nLa question porte sur une personne ou une entité citée par SoWhen?. "
+    "Décris uniquement son lien avec le studio tel qu'il figure dans les extraits "
+    "(client, partenaire, projet, événement). N'invente ni rôle, ni métier, ni "
+    "biographie, ni description en dehors des extraits."
+)
+_ENTITY_RULE_EN = (
+    "\n\nThe question is about a person or entity cited by SoWhen?. Describe only "
+    "their link with the studio as stated in the excerpts (client, partner, "
+    "project, event). Do not invent any role, job title, biography or description "
+    "beyond the excerpts."
+)
+_ENTITY_UNCONFIRMED = (
+    "Je ne peux pas confirmer ce rôle ou cette description à partir des données "
+    "officielles de SoWhen?. Je peux vous parler de ce que SoWhen? a réalisé avec "
+    "cette personne ou cette entité."
+)
+_ENTITY_UNCONFIRMED_EN = (
+    "I can't confirm that role or description from SoWhen?'s official data. I can "
+    "tell you what SoWhen? has done with this person or entity."
+)
+_ENTITY_UNCONFIRMED_JA = (
+    "SoWhen? の公式データでは、その役職や説明を確認できません。この人物・組織と"
+    " SoWhen? の関わり（クライアント、プロジェクト、イベント）ならお伝えできます。"
+)
+_CAUTIOUS_EN = (
+    "\n\nThe excerpts below are only loosely relevant: if you cannot answer with "
+    "certainty, say so simply, without inventing."
+)
+_TONE_EN = ("\n\nAnswer naturally and warmly, in one or two sentences when the "
+            "question is simple.")
+_IDENTITY_LINE_EN = (
+    "\n\nDo not give yourself a first or last name: you are simply SoWhen?'s "
+    "official assistant.")
+_LANG_RULE_EN = (
+    "\n\nThe user's question is in English: answer entirely in English, even if "
+    "the excerpts are in French.")
+_LANG_ONLY_EN = "\n\nAnswer entirely in English."
+
+# Questions d'action génériques (« comment créer une entreprise », « comment
+# devenir chef de projet ») : un mot du périmètre suffit à faire remonter des
+# extraits SoWhen?, mais ce n'est pas la question posée. Sans marqueur explicite
+# de la société, on ne génère rien.
+_GENERIC_ACTION = re.compile(
+    r"\b(comment|how)\b.{0,60}?\b(creer|devenir|reserver|acheter|obtenir|"
+    r"ameliorer|gagner|trouver|soigner|cuisiner|voyager|investir|vendre|"
+    r"ouvrir|faire|make|build|start|create|become|get|buy|book|improve|"
+    r"earn|find|heal|cook|travel|invest|sell|open)\b")
+
+# Périmètre : seules les questions touchant SoWhen? ou ses thématiques peuvent
+# s'appuyer sur les extraits. « c qui iheb » ne doit pas hériter d'un extrait
+# SoWhen? vaguement proche (0,566) et répondre à la place de la question posée.
+_SCOPE = re.compile(
+    r"\b(sowhen|so when|studio|agence|entreprise|societe|secteur|offre|domaine|"
+    r"expertis|service|client|projet|prix|budget|tarif|techno|realisation|chiffre|"
+    r"equipe|fondateur|ceo|dirigeant|directeur|metier|histoire|annee|unreal|3d|xr|"
+    r"formation|qualiopi|multivert|montreuil|epic|fortnite|experience|immersi|"
+    r"ia|ai|vr|ar|iot|intelligence artificielle|realite virtuelle|realite augmentee|"
+    r"objets connectes|machine learning|big data|metavers)")
+_STOP = set("""
+le la les de des du un une et ou en a au aux pour par sur avec dans ce cette ces
+mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs est sont ete etait
+quel quelle quels quelles qui que quoi dont comment pourquoi combien quand plus
+moins tres bien tout tous toute toutes faire fait peut peux suis es etre avoir
+avez avez moi toi lui elle nous vous ils elles chez son ses c est
+""".split())
+
+
+def _content_terms(text):
+    return {t for t in _normalize(text).split() if len(t) >= 3 and t not in _STOP}
+
+
+def _overlap(terms, hits, depth=3):
+    """Recouvrement lexical strict : mot identique, ou préfixe commun >= 6 lettres
+    (« technos »/« technologies » oui ; « heur »/« heure » non)."""
+    tokens = set(_normalize(" ".join(h["text"] for h in hits[:depth])).split())
+    for t in terms:
+        if t in tokens:
+            return True
+        if len(t) >= 6 and any(len(w) >= 6 and w.startswith(t[:6]) for w in tokens):
+            return True
+    return False
+_CAUTIOUS = (
+    "\n\nLes extraits ci-dessous sont peu pertinents : si tu ne peux pas répondre "
+    "avec certitude, dis-le simplement, sans inventer."
+)
+_TONE = ("\n\nRéponds de façon naturelle et chaleureuse, en une ou deux phrases "
+         "quand la question est simple.")
+
+# L'adapter termine parfois sa réponse en paraphrasant l'invite système
+# (« Les données officielles de SoWhen? mentionnent que… Je réponds uniquement… »).
+# On coupe ces fins méta, qui n'apportent rien et peuvent être maladroites.
+_META_TAIL = re.compile(
+    r"\s*(?:les données officielles de sowhen\?[^.!?]*[.!?]?"
+    r"|je réponds uniquement[^.!?]*[.!?]?)+\s*$",
+    re.IGNORECASE)
+_SOURCE_ECHO = re.compile(r"\[Source\b[^\]]*\]", re.IGNORECASE)
+# En mode collect, le serveur ajoute lui-même les sources : un « Sources : »
+# laissé en fin de texte par l'adapter n'a plus rien à annoncer.
+_SOURCES_TAIL = re.compile(
+    r"\s*(?:[-–•]\s*)?(?:sources?|références?|references?)\s*:\s*$",
+    re.IGNORECASE)
+
+
+def _strip_meta(answer):
+    answer = _SOURCE_ECHO.sub("", answer)
+    answer = _META_TAIL.sub("", answer)
+    cleaned = _SOURCES_TAIL.sub("", answer).strip()
+    return cleaned or answer.strip()
+
+
+def fit_hits(hits, budget=CONTEXT_CHAR_BUDGET):
+    hits = list(hits)
+    dropped = 0
+    while len(hits) > 1 and sum(len(h["text"]) for h in hits) > budget:
+        hits.pop()
+        dropped += 1
+    return hits, dropped
+
+
+def trim_history(history, turns=HISTORY_TURNS):
+    return (history or [])[-turns * 2:]
+
+
+def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
+        history=None, cautious=False, entity=False, lang="fr"):
+    messages = build_messages(question, hits)
+    # Le japonais est généré en français puis traduit : la génération reste ainsi
+    # contrôlable (rôles, nombres) par les garde-fous, qui lisent du français.
+    gen_lang = "fr" if lang == "ja" else lang
+    pre = {"en": "IMPORTANT: write the whole answer in English.\n\n"}.get(gen_lang, "")
+    extra = ""
+    if cautious:
+        extra += _CAUTIOUS_EN if gen_lang == "en" else _CAUTIOUS
+    if entity:
+        extra += _ENTITY_RULE_EN if gen_lang == "en" else _ENTITY_RULE
+    extra += _LANG_RULE_EN if gen_lang == "en" else ""
+    if pre or extra:
+        messages[0] = {"role": "system", "content": pre + messages[0]["content"] + extra}
+    tail = {"en": "\n\n(Answer entirely in English, not French.)"}.get(gen_lang)
+    if tail:
+        messages[1] = {"role": "user",
+                       "content": messages[1]["content"] + tail}
+    if history:
+        messages = [messages[0]] + list(history) + messages[1:]
+    payload = {"messages": messages, "max_tokens": max_tokens,
+               "temperature": temperature, "repeat_penalty": 1.2}
+    with _LLM_LOCK:
+        data = post(port, "/v1/chat/completions", payload)
+    return data["choices"][0]["message"]["content"].strip(), data
+
+
+def _normalize(text):
+    text = unicodedata.normalize("NFD", text.lower())
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9? ]+", " ", text)
+
+
+def strip_greetings(text):
+    previous = None
+    while previous != text:
+        previous = text
+        text = _GREETING_PREFIX.sub("", text, count=1)
+        text = _GREETING_PREFIX_JA.sub("", text, count=1)
+    return text.strip()
+
+
+def classify(question):
+    """(conversationnel, requête nettoyée pour le retrieval).
+
+    Une salutation seule (« bonjour ») reste conversationnelle ; une salutation
+    suivie d'une vraie question (« bonjour, présente-moi SoWhen ») part au RAG.
+    """
+    stripped = strip_greetings(question)
+    core = stripped or question
+    # L'identité passe avant le périmètre : « who are you » contient « ar »,
+    # un sigle de _FACTUAL (motifs préfixes, sans frontière finale).
+    if any(p.search(core) for p in _IDENTITY_JA):
+        return True, core
+    if any(p.search(_normalize(core)) for p in _IDENTITY):
+        return True, core
+    if _COURTESY.search(_normalize(question)) or _COURTESY_JA.search(question):
+        return True, core
+    if _FACTUAL.search(_normalize(core)):
+        return False, core
+    if stripped:
+        return False, core
+    if _GREETING_PREFIX.match(question) or _GREETING_PREFIX_JA.match(question):
+        return True, core
+    return False, core
+
+
+def is_conversational(question):
+    return classify(question)[0]
+
+
+_EN_WORDS = re.compile(
+    r"\b(the|what|who|which|where|when|why|how|is|are|was|were|do|does|did|"
+    r"can|could|would|should|you|your|tell|please|introduce|hello|hi|hey|"
+    r"thanks|thank|goodbye|bye)\b")
+
+
+_JA_CHARS = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_FRENCH_WORDS = re.compile(
+    r"\b(le|la|les|des|du|une|un|et|est|pour|dans|avec|sur|aux|au|ce|cette|"
+    r"ces|qui|que|pas|plus|son|ses|leur|leurs)\b", re.IGNORECASE)
+
+
+def _language(text):
+    if _JA_CHARS.search(text):
+        return "ja"
+    return "en" if _EN_WORDS.search(_normalize(text)) else "fr"
+
+
+# Une génération à la fois : la traduction coupe l'adaptateur LoRA, aucune autre
+# requête ne doit générer pendant ce temps.
+_LLM_LOCK = threading.RLock()
+
+# Exemple few-shot par langue cible : la source est le japonais pour le
+# français, le français pour l'anglais et le japonais (sens d'utilisation réel).
+_TRANSLATE_EXAMPLES = {
+    "French": (
+        "Translate Japanese questions to French. Keep company and person names "
+        "exactly as written in Latin script (ディズニー = Disney, アルストム = "
+        "Alstom). Output only the question.",
+        [("東京はどこですか？", "Où se trouve Tokyo ?"),
+         ("ディズニーとは何ですか？", "Qu'est-ce que Disney ?"),
+         ("アルストムについて教えてください。", "Parlez-moi d'Alstom.")]),
+    "English": (
+        "Translate French text to English. Keep names unchanged. "
+        "Output only the translation.",
+        [("SoWhen? est un studio français.", "SoWhen? is a French studio.")]),
+    "Japanese": (
+        "Translate French text to Japanese. Translate common words; keep these "
+        "proper nouns exactly as written: SoWhen?, Unreal Engine, Unreal, Disney, "
+        "Alstom, Valeo, Michelin, Flexis, LVMH, XR, VR, AR. Output only the "
+        "translation.",
+        [("Disney est un client de SoWhen?.", "DisneyはSoWhen?のクライアントです。"),
+         ("Les projets utilisent Unreal Engine 5.",
+          "プロジェクトではUnreal Engine 5を使用しています。")]),
+}
+
+
+def _set_lora_scale(scale):
+    """Active/désactive l'adaptateur (server llama.cpp). False si absent."""
+    try:
+        with urllib.request.urlopen(url(config.GGUF_PORT) + "/lora-adapters",
+                                    timeout=5) as r:
+            adapters = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return False
+    if not adapters:
+        return False
+    try:
+        post(config.GGUF_PORT, "/lora-adapters",
+             [{"id": int(a.get("id", i)), "scale": scale}
+              for i, a in enumerate(adapters)])
+        return True
+    except Exception:
+        return False
+
+
+_SOWHEN_JA = re.compile(r"ソ[ーウェンワ]{1,4}\??")
+
+
+def translate(text, target, max_tokens=900):
+    """Traduction à température 0, LoRA neutralisé (sinon il répond) ; noms,
+    chiffres et produits inchangés."""
+    system, examples = _TRANSLATE_EXAMPLES.get(
+        target, (f"Translate text to {target}. Output only the translation.", []))
+    messages = [{"role": "system", "content": system}]
+    for src, out in examples:
+        messages += [{"role": "user", "content": f"<text>{src}</text>"},
+                     {"role": "assistant", "content": out}]
+    messages.append({"role": "user", "content": f"<text>\n{text}\n</text>"})
+    payload = {"messages": messages, "temperature": 0, "repeat_penalty": 1.05,
+               "max_tokens": max(150, min(max_tokens, len(text)))}
+    with _LLM_LOCK:
+        disabled = _set_lora_scale(0.0)
+        try:
+            data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
+        finally:
+            if disabled:
+                _set_lora_scale(1.0)
+    out = data["choices"][0]["message"]["content"].strip()
+    if target == "Japanese":
+        out = _SOWHEN_JA.sub("SoWhen?", out)
+    return out
+
+
+def ensure_language(answer, lang):
+    """Le LoRA v5 répond souvent en français malgré la consigne : on traduit."""
+    if lang == "ja":
+        return translate(answer, "Japanese")
+    if lang == "en" and _FRENCH_WORDS.search(answer):
+        return translate(answer, "English")
+    return answer
+
+
+def retrieval_query(core):
+    """Ajoute le sujet SoWhen? aux questions factuelles sans sujet explicite
+    (« quels sont vos services ? » -> « … de SoWhen ? », 0,564 -> 0,768)."""
+    s = _normalize(core)
+    if not s.strip():
+        # Requête non latine (japonais) : le suffixe français la dégraderait.
+        return core
+    if "sowhen" in s or "so when" in s:
+        return core
+    return core.rstrip(" ?.") + " de SoWhen ?"
+
+
+def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
+                     lang="fr"):
+    if lang == "en":
+        identity, tone, lang_rule = _IDENTITY_LINE_EN, _TONE_EN, _LANG_ONLY_EN
+    else:
+        identity = ("\n\nTu ne t'attribues ni prénom ni nom propre : tu es simplement "
+                    "l'assistant officiel de SoWhen?.")
+        tone, lang_rule = _TONE, ""
+    system = config.system_prompt() + identity + tone + lang_rule
+    messages = [{"role": "system", "content": system}]
+    messages += list(history or [])
+    messages.append({"role": "user", "content": question})
+    payload = {"messages": messages, "max_tokens": max_tokens,
+               "temperature": temperature, "repeat_penalty": 1.15}
+    with _LLM_LOCK:
+        data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
+    return data["choices"][0]["message"]["content"].strip(), data
+
+
+def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
+    """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True."""
+    print("\n" + "=" * 78)
+    print("QUESTION :", q)
+    history = trim_history(history)
+
+    def _result(text, sources=None):
+        if collect:
+            return {"answer": text, "sources": sources or []}
+        return text
+
+    lang = _language(q)
+    out_of_scope = {"en": _OUT_OF_SCOPE_EN, "ja": _OUT_OF_SCOPE_JA}.get(
+        lang, _OUT_OF_SCOPE)
+    unknown = {"en": _UNKNOWN_PERSON_EN, "ja": _UNKNOWN_PERSON_JA}.get(
+        lang, _UNKNOWN_PERSON)
+    unconfirmed = {"en": _ENTITY_UNCONFIRMED_EN, "ja": _ENTITY_UNCONFIRMED_JA}.get(
+        lang, _ENTITY_UNCONFIRMED)
+
+    # Le japonais passe par le pipeline français : question traduite, garde-fous
+    # et génération en français, puis réponse traduite. L'historique mixte
+    # FR/JA n'est pas fiable, il est écarté pour ces tours.
+    gen_history = [] if lang == "ja" else history
+    q_work = q
+    if lang == "ja":
+        q_work = translate(q, "French", max_tokens=200) or q
+        print("(question traduite :", q_work + ")")
+
+    conversational, query = classify(q_work)
+    if conversational:
+        answer, data = ask_conversation(q_work, history=gen_history, lang=lang)
+        answer = ensure_language(answer, lang)
+        usage = data.get("usage", {})
+        print(f"[{usage.get('completion_tokens', '?')} tokens]")
+        print("RÉPONSE :", answer)
+        return _result(answer)
+
+    norm_query = _normalize(query)
+    # Une identité n'est détaillée que si c'est l'équipe SoWhen?, une entité du
+    # corpus, ou si la question nomme explicitement la société ; sinon le LoRA
+    # brode. Un rôle (« CEO de X ») hors SoWhen? n'est jamais affirmé.
+    entity = False
+    if _WHO.search(norm_query):
+        if _TEAM.search(norm_query):
+            pass
+        elif _ROLE_QUERY.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
+            print("RÉPONSE :", unconfirmed)
+            print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
+            return _result(unconfirmed)
+        elif _CITED.search(norm_query):
+            entity = True
+        elif not _SOWHEN_MARK.search(norm_query):
+            print("RÉPONSE :", unknown)
+            print("(identité hors équipe SoWhen? — réponse non générée)")
+            return _result(unknown)
+    elif _ROLE_QUERY.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
+        print("RÉPONSE :", unconfirmed)
+        print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
+        return _result(unconfirmed)
+    elif _CITED.search(norm_query):
+        entity = True
+
+    # Un nom seul (« Mélenchon », « Flexis ») est une question d'identité :
+    # on la reformule pour retrouver la fiche dédiée.
+    if entity and lang == "fr" and len(norm_query.split()) <= 3:
+        query = f"Qui est {query.strip(' ?.!')} ?"
+    elif (entity and lang == "ja" and len(norm_query.split()) <= 8
+          and _DEF_LIKE.search(norm_query)):
+        # La traduction peut produire « Qu'est-ce que l'Alstom ? », que
+        # l'embedding pénalise ; la question canonique des fiches est « Qui est X ? ».
+        cited = _CITED_RAW.search(query)
+        if cited:
+            query = f"Qui est {cited.group(0)} ?"
+    if _GENERIC_ACTION.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
+        print("RÉPONSE :", out_of_scope)
+        print("(question d'action hors périmètre — pas de génération)")
+        return _result(out_of_scope)
+
+    # Pour une entité citée, la question seule retrouve mieux sa fiche : le
+    # suffixe « de SoWhen ? » y fait remonter les questions sur le CEO.
+    rag_query = query if entity else retrieval_query(query)
+    hits = retrieve(rag_query, embedder, emb, docs, top_k=args.top_k)
+    best = max((h["cos"] for h in hits), default=0.0)
+    min_score = getattr(args, "min_score", config.MIN_RETRIEVAL_SCORE)
+    soft_score = getattr(args, "soft_min_score", SOFT_MIN_SCORE)
+
+    # Le score seul ne suffit pas : une question hors sujet (« c qui iheb »)
+    # peut tomber à 0,566 sur un extrait sans rapport. On exige que la question
+    # touche le périmètre SoWhen? ou partage un terme réel avec les extraits.
+    # En japonais, le recouvrement lexical est impossible : le score cross-lingual
+    # de l'embedder fait foi (pas de palier prudent).
+    if lang == "ja":
+        grounded = best >= min_score
+        cautious = False
+    else:
+        in_scope = bool(_SCOPE.search(norm_query))
+        overlap = _overlap(_content_terms(query), hits)
+        grounded = best >= min_score and (in_scope or overlap)
+        cautious = (not grounded) and best >= soft_score and in_scope and overlap
+
+    if not grounded and not cautious:
+        # Hors sujet ou extraits non probants : aucune génération (le LoRA
+        # invente sinon), réponse fixe et honnête.
+        print("RÉPONSE :", out_of_scope)
+        print("(hors périmètre — pas de génération, aucune source)")
+        return _result(out_of_scope)
+
+    if cautious:
+        print(f"(extraits limites : similarité max {best:.3f} < {min_score:.2f} — "
+              "réponse prudente)")
+
+    history_chars = sum(len(m["content"]) for m in gen_history)
+    budget = max(2500, CONTEXT_CHAR_BUDGET - history_chars)
+    hits, dropped = fit_hits(hits, budget)
+    if dropped:
+        print(f"(contexte réduit : {dropped} source(s) écartée(s) pour tenir dans -c 4096)")
+
+    answer, data = ask(rag_query, hits, max_tokens=args.max_tokens,
+                       temperature=args.temperature, history=gen_history,
+                       cautious=cautious, entity=entity, lang=lang)
+    answer = _strip_meta(answer)
+    if entity:
+        # Le modèle ne doit attribuer que des rôles réellement présents dans les
+        # extraits (ou l'invite système).
+        evidence = _normalize(" ".join(h["text"] for h in hits) + " "
+                              + config.system_prompt())
+        claimed = sorted(set(_ROLE_WORDS.findall(_normalize(answer))))
+        missing = [r for r in claimed if r not in evidence]
+        if missing:
+            print("VÉRIF : rôle(s) absent(s) des extraits ->", ", ".join(missing))
+            answer = unconfirmed
+    answer = ensure_language(answer, lang)
+    usage = data.get("usage", {})
+    print(f"[{usage.get('completion_tokens', '?')} tokens]")
+    print("RÉPONSE :", answer)
+    # L'invite système fait partie des connaissances autorisées (« 3D temps réel »
+    # n'apparaît pas dans tous les extraits mais vient d'elle).
+    unverified = check_numbers(answer, hits + [{"text": config.system_prompt()}])
+    if unverified:
+        print("VÉRIF : nombres absents des extraits ->", ", ".join(unverified))
+    print("SOURCES :", [(h["id"], round(h["score"], 3)) for h in hits])
+    sources = [{"id": h["id"], "score": round(h["score"], 3)} for h in hits]
+    return _result(answer, sources)
+
+
+def main():
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+    ap = argparse.ArgumentParser(description="RAG + generation via llama-server 8091")
+    ap.add_argument("question", nargs="*")
+    ap.add_argument("--top-k", type=int, default=7)
+    ap.add_argument("--max-tokens", type=int, default=350)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--min-score", type=float, default=config.MIN_RETRIEVAL_SCORE,
+                    help="sous ce score, la réponse est prudente (0 = tout ancré)")
+    ap.add_argument("--soft-min-score", type=float, default=SOFT_MIN_SCORE,
+                    help="sous ce score, réponse libre honnête plutôt qu'ancrée "
+                         "(0 = toujours ancré ou libre, jamais prudent)")
+    ap.add_argument("--cite", action="store_true",
+                    help="exiger la citation des identifiants (l'adapter v5 a été entraîné "
+                         "sans citation)")
+    ap.add_argument("--base", action="store_true", help="serveur sans LoRA")
+    ap.add_argument("--no-start", action="store_true",
+                    help="ne pas lancer llama-server s'il n'est pas déjà actif")
+    args = ap.parse_args()
+
+    config.set_cite_sources(args.cite)
+
+    if not healthy(config.GGUF_PORT):
+        if args.no_start:
+            sys.exit(f"serveur absent sur http://127.0.0.1:{config.GGUF_PORT} "
+                     f"(lancer sowhen-gguf\\serve_v5.cmd, ou retirer --no-start)")
+        start_server(config.GGUF_PORT, None if args.base else config.LORA_GGUF)
+
+    emb, docs = load_rag()
+    embedder = get_embedder()
+
+    if args.question:
+        history = []
+        for q in [" ".join(args.question)]:
+            answer = answer_one(q, embedder, emb, docs, args, history)
+            history += [{"role": "user", "content": q},
+                        {"role": "assistant", "content": answer}]
+        return
+
+    print("\nMode interactif RAG + LLM prêt (tapez /q ou Ctrl+C pour quitter).")
+    history = []
+    while True:
+        try:
+            q = input("\nSoWhen? > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not q:
+            continue
+        if q.lower() in ("/q", "/quit", "exit", "quit"):
+            break
+        try:
+            answer = answer_one(q, embedder, emb, docs, args, history)
+            history += [{"role": "user", "content": q},
+                        {"role": "assistant", "content": answer}]
+        except Exception as e:
+            print(f"ERREUR : {e}")
+
+
+if __name__ == "__main__":
+    main()

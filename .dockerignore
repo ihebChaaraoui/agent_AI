@@ -1,0 +1,13 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+.venv
+sowhen-gguf
+sowhen-train-out
+sowhen-lora-adapter
+sowhen-lora-adapter-v5
+deploy/models
+models/Llama-3.2-3B-Instruct-bnb-4bit
+sowhen-rag/embeddings.npz.bak
+*.log

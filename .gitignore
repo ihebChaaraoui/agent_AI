@@ -1,0 +1,22 @@
+# Artefacts lourds / regénérables
+models/
+sowhen-gguf/
+sowhen-lora-adapter*/
+sowhen-llama32-qlora/
+sowhen-ai-artifacts/
+sowhen-ai-artifacts.zip
+sowhen-rag/*.npz
+sowhen-rag/*.v1
+
+# Sorties d'exécution
+__pycache__/
+unsloth_compiled_cache/
+*.log
+*.stackdump
+
+_rag_backup*/
+
+# Déploiement (jeton, modèles lourds)
+.env
+deploy/models/
+sowhen-rag/*.npz.bak

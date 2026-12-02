@@ -1,0 +1,63 @@
+services:
+  llama:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    command:
+      - --model
+      - /models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+      - --lora
+      - /models/sowhen-lora-adapter-v5.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8091"
+      - --n-gpu-layers
+      - "99"
+      - --ctx-size
+      - "4096"
+      - --parallel
+      - "1"
+      - --repeat-penalty
+      - "1.15"
+    volumes:
+      - ${MODELS_DIR:-./deploy/models}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      GGUF_HOST: llama
+      GGUF_PORT: "8091"
+      API_TOKEN: ${API_TOKEN:?définir API_TOKEN dans .env}
+    depends_on:
+      - llama
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?définir DOMAIN dans .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
