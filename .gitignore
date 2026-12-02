@@ -20,3 +20,6 @@ _rag_backup*/
 .env
 deploy/models/
 sowhen-rag/*.npz.bak
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
