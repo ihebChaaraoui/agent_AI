@@ -469,9 +469,32 @@ def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
 
 
 _FOLLOWUP = re.compile(
-    r"^(et|mais|donc|alors|ok|d accord)"
-    r"|(ca|cela|ce|cet|cette|ces|il|elle|ils|elles|y|celui|celle|ceux|"
-    r"lui|leur|leurs)")
+    r"^(et|mais|donc|alors|ok|d accord)\b"
+    r"|\b(ca|cela|ce|cet|cette|ces|il|elle|ils|elles|y|celui|celle|ceux|"
+    r"lui|leur|leurs)\b")
+
+
+# Le corpus parle d'« offres », de « services » et de « kits », jamais de
+# « produits » : « c'est quoi vos produits » tombait hors périmètre (0,45-0,76,
+# aucun terme commun). On ramène ces formulations au vocabulaire du corpus,
+# uniquement quand la question s'adresse à SoWhen? (vous, vos, tu, SoWhen?),
+# pour ne pas toucher « les produits dans l'expérience XR de Valeo ».
+_PRODUCT_WORDS = re.compile(
+    r"\b(?:produits?|solutions?|catalogues?|gammes?)\b", re.IGNORECASE)
+_ADDRESSES_SOWHEN = re.compile(r"\b(vous|vos|votre|tu|tes|ton|ta|sowhen|so when)\b")
+_CLIENT_CONTEXT = re.compile(r"\b(pour|chez|de|du)\s+[A-Z]")
+
+
+def canonical_terms(query):
+    # « offres » seul ne fait pas remonter la fiche services (0,55) ; « services
+    # et offres » oui (0,66-0,74) et apporte le terme commun exigé par le garde-fou.
+    norm = _normalize(query)
+    if not _ADDRESSES_SOWHEN.search(norm):
+        return query
+    # « vos produits pour Valeo », « … de Renault » : produits d'un client.
+    if _CLIENT_CONTEXT.search(query.replace("SoWhen", "sowhen")):
+        return query
+    return _PRODUCT_WORDS.sub("services et offres", query, count=1)
 
 
 def contextualize_query(query, history):
@@ -521,6 +544,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
 
     conversational, query = classify(q_work)
     if not conversational and lang != "ja":
+        query = canonical_terms(query)
         contextual = contextualize_query(query, gen_history)
         if contextual != query:
             print("(relance : requête enrichie :", contextual + ")")
