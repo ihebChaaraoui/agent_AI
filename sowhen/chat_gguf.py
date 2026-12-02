@@ -468,6 +468,29 @@ def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
     return data["choices"][0]["message"]["content"].strip(), data
 
 
+_FOLLOWUP = re.compile(
+    r"^(et|mais|donc|alors|ok|d accord)"
+    r"|(ca|cela|ce|cet|cette|ces|il|elle|ils|elles|y|celui|celle|ceux|"
+    r"lui|leur|leurs)")
+
+
+def contextualize_query(query, history):
+    """Les relances elliptiques (« et combien ça coûte ? », « pourquoi ce
+    choix ? ») n'ont pas de sujet : le retrieval les rejette. On leur rattache
+    la dernière question de l'utilisateur, sauf si elles nomment déjà SoWhen?
+    ou portent assez de termes propres."""
+    previous = next((m["content"] for m in reversed(history or [])
+                     if m.get("role") == "user"), "")
+    if not previous:
+        return query
+    norm = _normalize(query)
+    if _SOWHEN_MARK.search(norm):
+        return query
+    if len(_content_terms(query)) >= 3 and not _FOLLOWUP.search(norm):
+        return query
+    return f"{previous.strip()[:300]} {query}"
+
+
 def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True."""
     print("\n" + "=" * 78)
@@ -497,6 +520,11 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         print("(question traduite :", q_work + ")")
 
     conversational, query = classify(q_work)
+    if not conversational and lang != "ja":
+        contextual = contextualize_query(query, gen_history)
+        if contextual != query:
+            print("(relance : requête enrichie :", contextual + ")")
+            query = contextual
     if conversational:
         answer, data = ask_conversation(q_work, history=gen_history, lang=lang)
         answer = ensure_language(answer, lang)
