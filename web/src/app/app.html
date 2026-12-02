@@ -1,0 +1,102 @@
+<div class="shell">
+  <header class="top">
+    <img class="logo" src="logo.png" alt="SoWhen? — The CreaTech Company" width="944" height="293" />
+    <button
+      type="button"
+      class="ghost"
+      (click)="reset()"
+      [disabled]="messages().length === 0 && !pending()"
+    >
+      Nouvelle conversation
+    </button>
+  </header>
+  <div class="neon" aria-hidden="true"></div>
+
+  <main class="scroll" #scroller aria-live="polite">
+    <div class="column">
+      @if (messages().length === 0) {
+        <section class="welcome">
+          <p class="eyebrow">Assistant SoWhen?</p>
+          <h1>Une question sur le studio&nbsp;?</h1>
+          <p class="lead">
+            Services, expertises, réalisations, technologies : je réponds à partir des données
+            officielles de SoWhen?.
+          </p>
+          <div class="chips">
+            @for (s of suggestions; track s) {
+              <button type="button" class="chip" (click)="useSuggestion(s)">{{ s }}</button>
+            }
+          </div>
+        </section>
+      }
+
+      @for (m of messages(); track $index) {
+        <article class="msg" [class.user]="m.role === 'user'" [class.error]="m.error">
+          <div class="bubble">{{ m.text }}</div>
+          @if (m.sources?.length) {
+            <details class="sources">
+              <summary>{{ m.sources!.length }} sources</summary>
+              <ul>
+                @for (s of m.sources; track s.id) {
+                  <li>
+                    <code>{{ s.id }}</code>
+                    <span class="score">{{ s.score }}</span>
+                  </li>
+                }
+              </ul>
+            </details>
+          }
+        </article>
+      }
+
+      @if (pending()) {
+        <article class="msg" aria-label="SoWhen? réfléchit">
+          <div class="bubble thinking">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            SoWhen? réfléchit… <small>(compte jusqu'à une minute)</small>
+          </div>
+        </article>
+      }
+    </div>
+  </main>
+
+  <footer class="composer">
+    <div class="column">
+      @if (speech.error()) {
+        <p class="note warn" role="alert">{{ speech.error() }}</p>
+      } @else if (!speech.supported) {
+        <p class="note">Dictée vocale indisponible sur ce navigateur (essaie Chrome ou Edge).</p>
+      }
+      <form class="field" (submit)="$event.preventDefault(); send()">
+        <textarea
+          rows="1"
+          maxlength="2000"
+          [value]="draft()"
+          (input)="onInput($event)"
+          (keydown)="onKeydown($event)"
+          [placeholder]="speech.listening() ? 'Je vous écoute…' : 'Posez votre question…'"
+          aria-label="Votre question"
+        ></textarea>
+        @if (speech.supported) {
+          <button
+            type="button"
+            class="icon mic"
+            [class.live]="speech.listening()"
+            (click)="toggleMic()"
+            [attr.aria-pressed]="speech.listening()"
+            [attr.aria-label]="speech.listening() ? 'Arrêter la dictée' : 'Dicter la question'"
+            [title]="speech.listening() ? 'Arrêter la dictée' : 'Dicter la question'"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M12 15a4 4 0 0 0 4-4V6a4 4 0 0 0-8 0v5a4 4 0 0 0 4 4Zm6-4a1 1 0 1 1 2 0 8 8 0 0 1-7 7.94V21h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.06A8 8 0 0 1 4 11a1 1 0 1 1 2 0 6 6 0 0 0 12 0Z"
+              />
+            </svg>
+          </button>
+        }
+        <button type="submit" class="send" [disabled]="!canSend()">Envoyer</button>
+      </form>
+    </div>
+  </footer>
+</div>

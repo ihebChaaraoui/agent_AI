@@ -1,0 +1,67 @@
+@import '@fontsource/poppins/300.css';
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
+
+/* Design tokens repris de sowhen.fr */
+:root {
+  --c-white: #fff;
+  --c-ink: #33323b;
+  --c-cyan: #00d3ff;
+  --c-cyan-deep: #0077b6;
+  --c-violet: #6800ff;
+  --c-pink: #ff0064;
+  --c-grey-1: #5f5e68;
+  --c-grey-2: #7b7b88;
+  --c-grey-3: #9898a5;
+  --c-neon-cyan: #0ff;
+  --c-neon-magenta: #ff00c3;
+  --c-neon-purple: #8300ff;
+
+  --font: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --fw-light: 300;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --tracking-wide: 5px;
+
+  --text-display-bold: 700 clamp(1.875rem, 1.5361rem + 1.506vw, 2.5rem) / 1.1 var(--font);
+  --text-eyebrow: 700 14px / 1.5 var(--font);
+  --text-small: 300 16px / 1.5 var(--font);
+  --text-label: 300 14px / 1.5 var(--font);
+  --text-label-strong: 600 15px / 1.5 var(--font);
+
+  --s-1: 5px;
+  --s-2: 10px;
+  --s-3: 15px;
+  --s-4: 20px;
+  --s-5: 30px;
+  --s-8: 60px;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+  --container-narrow: 1024px;
+  --nav-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  font-family: var(--font);
+  font-weight: 300;
+  color: var(--c-ink);
+  background: var(--c-white);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+textarea {
+  font-family: inherit;
+}
