@@ -494,6 +494,15 @@ _FOLLOWUP = re.compile(
 # pour ne pas toucher « les produits dans l'expérience XR de Valeo ».
 _PRODUCT_WORDS = re.compile(
     r"\b(?:produits?|solutions?|catalogues?|gammes?)\b", re.IGNORECASE)
+# Même logique pour la direction : les fiches disent « CEO » / « dirigeant »,
+# pas « patron » ni « boss » (« c'est qui votre patron » : 0,60, hors périmètre ;
+# « c'est qui votre CEO » : 0,72, fiche « Le CEO de SoWhen? est … »).
+_BOSS_WORDS = re.compile(
+    # « chef de projet », « chef d'équipe » sont des métiers : seul « chef » seul
+    # ou « chef de SoWhen? » vise la direction.
+    r"\b(?:big\s+boss|grand\s+chef|boss|patron(?:ne)?s?"
+    r"|chef(?:fe)?s?(?!\s*(?:de|d')\s*(?!so\s*when)\w))\b",
+    re.IGNORECASE)
 _ADDRESSES_SOWHEN = re.compile(r"\b(vous|vos|votre|tu|tes|ton|ta|sowhen|so when)\b")
 _CLIENT_CONTEXT = re.compile(r"\b(pour|chez|de|du)\s+[A-Z]")
 
@@ -504,9 +513,10 @@ def canonical_terms(query):
     norm = _normalize(query)
     if not _ADDRESSES_SOWHEN.search(norm):
         return query
-    # « vos produits pour Valeo », « … de Renault » : produits d'un client.
+    # « vos produits pour Valeo », « le patron de Renault » : il s'agit d'un client.
     if _CLIENT_CONTEXT.search(query.replace("SoWhen", "sowhen")):
         return query
+    query = _BOSS_WORDS.sub("CEO", query, count=1)
     return _PRODUCT_WORDS.sub("services et offres", query, count=1)
 
 
