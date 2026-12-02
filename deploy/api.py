@@ -10,7 +10,8 @@ import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from sowhen import config
@@ -87,9 +88,16 @@ def health():
     return {"ok": healthy(config.GGUF_PORT), "ready": bool(state.get("ready"))}
 
 
+_bearer = HTTPBearer(auto_error=False)
+
+
 @app.post("/chat", response_model=ChatOut)
-def chat(body: ChatIn, authorization: str | None = Header(default=None)):
-    _check_token(authorization)
+def chat(body: ChatIn,
+         authorization: str | None = Header(default=None),
+         creds: HTTPAuthorizationCredentials | None = Depends(_bearer)):
+    # HTTPBearer alimente le bouton « Authorize » de /docs ; l'en-tête brut
+    # reste accepté pour les clients existants.
+    _check_token(f"Bearer {creds.credentials}" if creds else authorization)
     if not state.get("ready"):
         raise HTTPException(status_code=503, detail="service en cours de démarrage")
     if not healthy(config.GGUF_PORT):
