@@ -10,7 +10,7 @@ import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -63,17 +63,29 @@ async def lifespan(_app):
 app = FastAPI(title="SoWhen? assistant", lifespan=lifespan)
 
 
+def _candidates(authorization):
+    # Swagger peut envoyer « Bearer X » deux fois, et certains proxys joignent
+    # les en-têtes dupliqués par une virgule : on teste chaque valeur.
+    for part in (authorization or "").split(","):
+        token = part.strip().strip("\"'")
+        while token.lower().startswith("bearer "):
+            token = token[7:].strip().strip("\"'")
+        yield token
+
+
 def _check_token(authorization):
     if not API_TOKEN:
         return
-    token = (authorization or "").strip().strip("\"'")
-    # Swagger ajoute lui-même « Bearer » : on tolère un préfixe déjà saisi.
-    while token.lower().startswith("bearer "):
-        token = token[7:].strip().strip("\"'")
-    if not hmac.compare_digest(token.encode(), API_TOKEN.encode()):
-        raise HTTPException(
-            status_code=401,
-            detail="jeton invalide — saisir le jeton seul, sans « Bearer »")
+    candidates = [t for t in _candidates(authorization) if t]
+    if any(hmac.compare_digest(t.encode(), API_TOKEN.encode())
+           for t in candidates):
+        return
+    received = (f"{len(candidates)} valeur(s), "
+                f"{max((len(t) for t in candidates), default=0)} caractères")
+    raise HTTPException(
+        status_code=401,
+        detail="jeton invalide — saisir le jeton seul, sans « Bearer » "
+               f"(reçu : {received})")
 
 
 def _clean_history(messages):
@@ -95,12 +107,11 @@ _bearer = HTTPBearer(auto_error=False)
 
 
 @app.post("/chat", response_model=ChatOut)
-def chat(body: ChatIn,
-         authorization: str | None = Header(default=None),
-         creds: HTTPAuthorizationCredentials | None = Depends(_bearer)):
-    # HTTPBearer alimente le bouton « Authorize » de /docs ; l'en-tête brut
-    # reste accepté pour les clients existants.
-    _check_token(f"Bearer {creds.credentials}" if creds else authorization)
+def chat(body: ChatIn, request: Request,
+         _creds: HTTPAuthorizationCredentials | None = Depends(_bearer)):
+    # HTTPBearer alimente le bouton « Authorize » de /docs ; la valeur brute
+    # de l'en-tête est relue pour tolérer les doublons.
+    _check_token(request.headers.get("authorization"))
     if not state.get("ready"):
         raise HTTPException(status_code=503, detail="service en cours de démarrage")
     if not healthy(config.GGUF_PORT):
