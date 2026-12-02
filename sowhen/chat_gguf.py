@@ -234,16 +234,29 @@ _META_TAIL = re.compile(
     r"\s*(?:les données officielles de sowhen\?[^.!?]*[.!?]?"
     r"|je réponds uniquement[^.!?]*[.!?]?)+\s*$",
     re.IGNORECASE)
-_SOURCE_ECHO = re.compile(r"\[Source\b[^\]]*\]", re.IGNORECASE)
+# Échos des extraits par l'adapter : « [Source 2] », mais aussi
+# « [qa_1311_part_0 | similarité=0.676] » ou « [client_valeo_note] ».
+_SOURCE_ECHO = re.compile(
+    r"\[(?:source\b[^\]\n]*"
+    r"|[^\]\n]*\b(?:similarit[ée]|score)\s*[=:][^\]\n]*"
+    r"|\s*[a-z]+_[a-z0-9_]+\s*)\]",
+    re.IGNORECASE)
 # En mode collect, le serveur ajoute lui-même les sources : un « Sources : »
-# laissé en fin de texte par l'adapter n'a plus rien à annoncer.
+# laissé en fin de texte par l'adapter n'a plus rien à annoncer, même suivi des
+# restes de la liste (« Sources : , », « Sources : qa_12_part_0, qa_7_part_1 »).
 _SOURCES_TAIL = re.compile(
-    r"\s*(?:[-–•]\s*)?(?:sources?|références?|references?)\s*:\s*$",
+    r"\s*(?:[-–•*]\s*)?\**(?:sources?|références?|references?)\**\s*:"
+    r"(?:[\s,;.|()*–-]|\bet\b|\band\b|\b[a-z]+_[a-z0-9_]+\b"
+    r"|\b(?:similarit[ée]|score)\s*[=:]\s*[\d.]+)*$",
     re.IGNORECASE)
 
 
 def _strip_meta(answer):
     answer = _SOURCE_ECHO.sub("", answer)
+    # Retirer un écho en milieu de phrase laisse « ici  et » ou « Réponse . » ;
+    # l'espace français avant « : ; ? ! » est conservé.
+    answer = re.sub(r"[ \t]{2,}", " ", answer)
+    answer = re.sub(r"[ \t]+([.,])", r"\1", answer)
     answer = _META_TAIL.sub("", answer)
     cleaned = _SOURCES_TAIL.sub("", answer).strip()
     return cleaned or answer.strip()
