@@ -25,9 +25,9 @@ import unicodedata
 import urllib.request
 
 from . import config
-from .gguf_client import (build_messages, check_numbers, healthy, post, start_server,
-                          url)
+from .gguf_client import build_messages, healthy, post, start_server, url
 from .rag import get_embedder, load_rag, retrieve
+from .textcheck import unverified_numbers
 
 
 # Budget approximatif du bloc d'extraits : le serveur tourne avec -c 4096 et
@@ -163,6 +163,25 @@ _ENTITY_UNCONFIRMED_JA = (
     "SoWhen? の公式データでは、その役職や説明を確認できません。この人物・組織と"
     " SoWhen? の関わり（クライアント、プロジェクト、イベント）ならお伝えできます。"
 )
+# Chiffre absent des extraits (chiffre d'affaires, effectif, levée, salaire…) :
+# le LoRA complète volontiers avec un montant plausible. La phrase est retirée
+# et, s'il ne reste rien d'utile, cette réponse fixe la remplace.
+_NO_FIGURE = (
+    "Je n'ai pas ce chiffre dans les données officielles de SoWhen?, et je préfère "
+    "ne pas en inventer un. Pour une information précise, le plus simple est de "
+    "contacter le studio via le formulaire de contact du site."
+)
+_NO_FIGURE_EN = (
+    "I don't have that figure in SoWhen?'s official data, and I'd rather not make "
+    "one up. For a precise answer, please contact the studio through the contact "
+    "form on its website."
+)
+_NO_FIGURE_JA = (
+    "SoWhen? の公式データにはその数値がないため、推測でお答えすることは控えます。"
+    "正確な情報は、公式サイトのお問い合わせフォームからスタジオにご確認ください。"
+)
+_NO_FIGURE_NOTE = "Je n'ai pas d'autre chiffre à ce sujet dans les données officielles de SoWhen?."
+_NO_FIGURE_NOTE_EN = "I don't have any other figure on this in SoWhen?'s official data."
 _CAUTIOUS_EN = (
     "\n\nThe excerpts below are only loosely relevant: if you cannot answer with "
     "certainty, say so simply, without inventing."
@@ -260,6 +279,60 @@ def _strip_meta(answer):
     answer = _META_TAIL.sub("", answer)
     cleaned = _SOURCES_TAIL.sub("", answer).strip()
     return cleaned or answer.strip()
+
+
+# Fin de phrase (le point d'un décimal « 4.5 » n'est pas suivi d'un espace) ou
+# saut de ligne (puces, paragraphes) ; le séparateur est conservé. Le « ? » de
+# « SoWhen? » fait partie du nom, pas de la ponctuation.
+_SENTENCE_BREAK = re.compile(r"((?<=[.!?…])(?<!SoWhen\?)[ \t]+|\n+)")
+
+
+def drop_unverified_figures(answer, facts, min_letters=40):
+    """Retire les phrases qui contiennent un nombre absent de `facts`.
+
+    Renvoie (texte restant, nombres retirés). Une phrase sans chiffre ou dont
+    tous les chiffres figurent dans les extraits est gardée telle quelle.
+    """
+    pieces = _SENTENCE_BREAK.split(answer)
+    kept, removed = [], []
+    for i in range(0, len(pieces), 2):
+        sentence = pieces[i]
+        sep = pieces[i + 1] if i + 1 < len(pieces) else ""
+        bad = unverified_numbers(sentence, facts)
+        if bad:
+            removed += bad
+            continue
+        kept.append(sentence + sep)
+    text = "".join(kept)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    # Un intitulé dont la liste a été retirée (« Voici ses chiffres clés : »)
+    # n'annonce plus rien.
+    if removed and text.endswith(":"):
+        text = "".join(_SENTENCE_BREAK.split(text)[:-1]).strip()
+    # Quelques mots isolés ne font pas une réponse.
+    if removed and len(re.findall(r"[A-Za-zÀ-ÿ]", text)) < min_letters:
+        text = ""
+    return text, removed
+
+
+def _guard_figures(answer, facts, lang, smalltalk=False):
+    """Applique drop_unverified_figures. Renvoie (réponse, fixe) : `fixe` vaut
+    True quand la réponse est un texte prêt dans la langue (pas de traduction).
+
+    En small talk, aucun chiffre n'a été demandé : une politesse courte
+    (« Avec plaisir ! ») suffit, sans note sur les chiffres."""
+    cleaned, removed = drop_unverified_figures(
+        answer, facts, min_letters=1 if smalltalk else 40)
+    if not removed:
+        return answer, False
+    print("VÉRIF : chiffre(s) absent(s) des extraits, phrase(s) retirée(s) ->",
+          ", ".join(removed))
+    if not cleaned:
+        return {"en": _NO_FIGURE_EN, "ja": _NO_FIGURE_JA}.get(lang, _NO_FIGURE), True
+    if smalltalk:
+        return cleaned, False
+    note = _NO_FIGURE_NOTE_EN if lang == "en" else _NO_FIGURE_NOTE
+    return f"{cleaned}\n\n{note}", False
 
 
 def fit_hits(hits, budget=CONTEXT_CHAR_BUDGET):
@@ -677,8 +750,12 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
             query = contextual
     if conversational:
         answer, data = ask_conversation(q_work, history=gen_history, lang=lang)
-        # L'adapter ajoute aussi « Sources : » aux réponses de politesse.
-        answer = ensure_language(_strip_meta(answer), lang)
+        # L'adapter ajoute aussi « Sources : » aux réponses de politesse. Sans
+        # extraits, seuls les chiffres de l'invite système sont autorisés.
+        answer, fixed = _guard_figures(_strip_meta(answer), config.system_prompt(), lang,
+                                       smalltalk=True)
+        if not fixed:
+            answer = ensure_language(answer, lang)
         usage = data.get("usage", {})
         print(f"[{usage.get('completion_tokens', '?')} tokens]")
         print("RÉPONSE :", answer)
@@ -778,15 +855,19 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         if missing:
             print("VÉRIF : rôle(s) absent(s) des extraits ->", ", ".join(missing))
             answer = unconfirmed
-    answer = ensure_language(answer, lang)
+    fixed = answer == unconfirmed
+    if not fixed:
+        # L'invite système fait partie des connaissances autorisées (« 3D temps
+        # réel » n'apparaît pas dans tous les extraits mais vient d'elle). La
+        # question n'en fait pas partie : un chiffre avancé par l'utilisateur
+        # (« votre CA est de 5 M€ ? ») ne doit pas être confirmé.
+        facts = " ".join(h["text"] for h in hits) + " " + config.system_prompt()
+        answer, fixed = _guard_figures(answer, facts, lang)
+    if not fixed:
+        answer = ensure_language(answer, lang)
     usage = data.get("usage", {})
     print(f"[{usage.get('completion_tokens', '?')} tokens]")
     print("RÉPONSE :", answer)
-    # L'invite système fait partie des connaissances autorisées (« 3D temps réel »
-    # n'apparaît pas dans tous les extraits mais vient d'elle).
-    unverified = check_numbers(answer, hits + [{"text": config.system_prompt()}])
-    if unverified:
-        print("VÉRIF : nombres absents des extraits ->", ", ".join(unverified))
     print("SOURCES :", [(h["id"], round(h["score"], 3)) for h in hits])
     sources = [{"id": h["id"], "score": round(h["score"], 3)} for h in hits]
     return _result(answer, sources)
