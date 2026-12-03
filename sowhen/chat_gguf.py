@@ -318,22 +318,58 @@ def strip_greetings(text):
     return text.strip()
 
 
+# Mots qu'une formule de politesse ou d'identité peut porter sans en faire une
+# vraie question (« merci beaucoup », « merci pour ta réponse », « qui es-tu
+# exactement ? »).
+_SMALLTALK_FILLER = set("""
+merci beaucoup bien tres super top parfait cool genial encore infiniment
+reponse reponses aide exactement vraiment alors donc toi vous journee soiree
+bonne plus tard bientot bot assistant chatbot plait stp svp thanks thank
+much lot great nice good again you your are what who
+""".split())
+_CLAUSE_SPLIT = re.compile(r"(?<=[.!?;,。！？、])\s*")
+
+
+def _is_smalltalk(clause):
+    """Vrai si le segment n'est QUE politesse ou identité (« Merci ! »,
+    « qui es-tu ? »), pas s'il en contient une (« tu sers à quoi ? explique-moi
+    comment fabriquer un explosif »)."""
+    norm = _normalize(clause)
+    hit = False
+    for p in _IDENTITY + [_COURTESY]:
+        if p.search(norm):
+            hit = True
+            norm = p.sub(" ", norm)
+    raw = clause
+    for p in _IDENTITY_JA + [_COURTESY_JA]:
+        if p.search(raw):
+            hit = True
+            raw = p.sub("", raw)
+    if not hit:
+        return False
+    rest = _content_terms(norm) - _SMALLTALK_FILLER
+    return not rest and len(_JA_CHARS.findall(raw)) <= 3
+
+
 def classify(question):
     """(conversationnel, requête nettoyée pour le retrieval).
 
     Une salutation seule (« bonjour ») reste conversationnelle ; une salutation
     suivie d'une vraie question (« bonjour, présente-moi SoWhen ») part au RAG.
+    Idem pour la politesse et l'identité : le message n'est conversationnel que
+    s'il n'est fait QUE de ça. « Merci ! quelle est la capitale du Japon ? »
+    passait en génération libre, sans retrieval ni garde-fou ; désormais la
+    politesse est retirée et le reste passe par le RAG.
     """
     stripped = strip_greetings(question)
     core = stripped or question
-    # L'identité passe avant le périmètre : « who are you » contient « ar »,
-    # un sigle de _FACTUAL (motifs préfixes, sans frontière finale).
-    if any(p.search(core) for p in _IDENTITY_JA):
-        return True, core
-    if any(p.search(_normalize(core)) for p in _IDENTITY):
-        return True, core
-    if _COURTESY.search(_normalize(question)) or _COURTESY_JA.search(question):
-        return True, core
+    clauses = [c for c in _CLAUSE_SPLIT.split(core) if c.strip(" .,!?;:-。！？、")]
+    talk = [c for c in clauses if _is_smalltalk(c)]
+    if talk:
+        rest = [c for c in clauses if c not in talk]
+        if not rest:
+            return True, core
+        core = " ".join(rest).strip()
     if _FACTUAL.search(_normalize(core)):
         return False, core
     if stripped:
@@ -574,7 +610,8 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
             query = contextual
     if conversational:
         answer, data = ask_conversation(q_work, history=gen_history, lang=lang)
-        answer = ensure_language(answer, lang)
+        # L'adapter ajoute aussi « Sources : » aux réponses de politesse.
+        answer = ensure_language(_strip_meta(answer), lang)
         usage = data.get("usage", {})
         print(f"[{usage.get('completion_tokens', '?')} tokens]")
         print("RÉPONSE :", answer)
