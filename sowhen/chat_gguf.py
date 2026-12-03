@@ -352,7 +352,9 @@ _SOURCES_TAIL = re.compile(
 # phrase (« … vous intéresse? Sources : SoWhen?: Expérience & Production »).
 _SOURCES_FREE_TAIL = re.compile(
     r"(?:(?<=[.!?…:])[ \t]+|\n+)\**(?:sources?|références?|references?)\**"
-    r"\s*:[^\n]{0,80}$",
+    # Ligne courte, ou de n'importe quelle longueur si elle cite des identifiants
+    # d'extraits (« Sources : qa_72_part_0 (Michelin), qa_511_part_0 … »).
+    r"\s*:(?:[^\n]{0,160}|[^\n]*\b(?:qa|tech)_\w+[^\n]*)$",
     re.IGNORECASE)
 
 
@@ -554,6 +556,32 @@ def _repeats(answer, previous, threshold=0.6):
     a = _normalize(answer)[:800]
     return any(difflib.SequenceMatcher(None, a, _normalize(p)[:800]).ratio() >= threshold
                for p in previous)
+
+
+def _sentence_terms(sentence):
+    return {w for w in _normalize(sentence).split() if len(w) >= 4}
+
+
+def _previous_sentences(previous):
+    """Ensembles de mots des phrases déjà dites (phrases d'au moins 5 mots)."""
+    out = []
+    for answer in previous:
+        for piece in _SENTENCE_BREAK.split(answer)[::2]:
+            terms = _sentence_terms(piece)
+            if len(terms) >= 5:
+                out.append(terms)
+    return out
+
+
+def _said_before(sentence, before, threshold=0.7):
+    """[phrase] si elle reprend une phrase déjà dite (« Je peux vous donner
+    quelques exemples : Enedis, Safety Bus, HP » répété au tour suivant)."""
+    terms = _sentence_terms(sentence)
+    if len(terms) < 5:
+        return []
+    if any(len(terms & p) / len(terms) >= threshold for p in before):
+        return [sentence.strip()[:50]]
+    return []
 
 
 def _copied_from(hit, previous, threshold=0.5):
@@ -988,6 +1016,116 @@ def contextualize_query(query, history):
     return f"{previous.strip()[:300]} {query}"
 
 
+# Questions par secteur (« vous avez déjà travaillé dans l'automobile ? ») :
+# aucune fiche du corpus ne parle d'un secteur, la recherche plafonne vers 0,44
+# et la question était refusée. On la relie aux clients du corpus qui en
+# relèvent (relevés dans les fiches clients, pas supposés), et on va chercher
+# leurs projets. Stellantis ou Renault, seulement cités, n'y figurent pas.
+_SECTORS = [(re.compile(p), clients) for p, clients in (
+    (r"\bautomobiles?\b|\bautomotive\b|\bvoitures?\b|\bvehicules?\b|\bequipementiers?\b"
+     r"|\b(constructeurs?|secteur|salons?|monde|industrie|marques?) (de l )?auto\b"
+     r"|\bdans l auto\b|\bcar ?makers?\b",
+     ["Michelin", "Valeo", "Flexis"]),
+    (r"\bferroviaires?\b|\btrains?\b|\brail\b|\btransports?\b|\blogistique\b",
+     ["Alstom", "Flexis"]),
+    (r"\baeronautiques?\b|\baviation\b|\baerospatial\w*\b|\baerien\w*\b|\bavions?\b",
+     ["Airbus"]),
+    (r"\benergie\w*\b|\benergetiques?\b|\belectricite\b|\bnucleaire\b|\benergy\b",
+     ["EDF", "Enedis"]),
+    (r"\bluxe\b|\bluxury\b|\b(la|de la|dans la|marques? de) mode\b|\bfashion\b"
+     r"|\bcosmetiques?\b|\bparfums?\b|\bbeaute\b",
+     ["LVMH"]),
+    (r"\bagroalimentaires?\b|\balimentaires?\b|\bgrande consommation\b|\bsnacks?\b|\bfood\b",
+     ["Pringles"]),
+    (r"\bhigh tech\b|\binformatique\b|\b(la|dans la) tech\b|\bimprimantes?\b",
+     ["HP"]),
+    (r"\bdivertissement\b|\bentertainment\b|\bcinema\b|\baudiovisuel\b|\bstreaming\b",
+     ["Disney"]),
+    (r"\beducation\b|\benseignement\b|\becoles?\b|\buniversites?\b|\bcampus\b",
+     ["Ynov"]),
+    (r"\bindustri(e|el|elle|els|elles)\b",
+     ["Alstom", "Valeo", "Michelin", "Airbus", "EDF"]),
+)]
+
+
+# Le secteur ne compte que si la question porte sur le travail du studio :
+# « la meilleure voiture du monde ? » reste hors périmètre.
+_ABOUT_WORK = re.compile(
+    r"\b(vous|vos|votre|tu|tes|ton|sowhen|so when|you|your|projets?|clients?|realis\w*"
+    r"|experiences?|travaill\w*|secteurs?|references?|exemples?|cas clients?)\b")
+
+
+def sector_clients(norm, about=None):
+    """Clients du corpus pour les secteurs cités dans `norm` (5 au plus).
+    `about` : texte où chercher que la question porte sur le studio (la relance
+    enrichie, pour « et dans l'énergie ? »)."""
+    if not _ABOUT_WORK.search(about or norm):
+        return []
+    clients = []
+    for pattern, names in _SECTORS:
+        if pattern.search(norm):
+            clients += [n for n in names if n not in clients]
+    return clients[:5]
+
+
+def sector_hits(clients, embedder, emb, docs, per_client=2):
+    """Extraits sur les projets de chaque client : recherche « Qu'a réalisé
+    SoWhen? pour X ? », en ne gardant que les extraits qui nomment X."""
+    hits, found = [], []
+    for name in clients:
+        candidates = retrieve(f"Qu'a réalisé SoWhen? pour {name} ?", embedder, emb, docs,
+                              top_k=10)
+        own = [h for h in candidates if name.lower() in h["text"].lower()]
+        # Les fiches « Qu'a réalisé SoWhen? pour X ? » d'abord (tri stable).
+        own = sorted(own, key=_record_rank)[:per_client]
+        if own:
+            hits += own
+            found.append(name)
+    return hits, found
+
+
+# Réponse qui nie avoir des projets alors que les fiches du secteur sont là
+# (« je n'ai trouvé aucun projet de SoWhen? dans le secteur automobile »).
+_SECTOR_DENIAL = re.compile(
+    r"\baucun(e|s)? (projet|reference|realisation|experience|client)"
+    r"|\bpas (de|d) (projet|reference|realisation|information)"
+    r"|\bn (ai|a) (pas|jamais) (travaille|realise)")
+
+
+_MADE_QUESTION = re.compile(r"\b(realise|fait(?! appel)|cree|concu|produit|developpe|presente)\b")
+
+
+def _record_rank(hit):
+    """0 : fiche « Qu'a réalisé SoWhen? pour X ? » ; 1 : autre question sur ce
+    que SoWhen? a réalisé ; 2 : le reste (témoignage, détail technique)."""
+    question = _normalize(hit["text"].split("Réponse / extrait :", 1)[0])
+    if re.search(r"\bqu a (realise|fait) (sowhen|so when)", question):
+        return 0
+    return 1 if _MADE_QUESTION.search(question) else 2
+
+
+def _record_answer(text, limit=260):
+    """Première phrase de la réponse d'une fiche « Question associée / Réponse »."""
+    body = text.split("Réponse / extrait :", 1)[-1].strip()
+    sentence = re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý])", body, maxsplit=1)[0].strip()
+    if len(sentence) > limit:
+        sentence = sentence[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return sentence
+
+
+def sector_summary(records, clients):
+    """Réponse sûre tirée des fiches : une phrase par client."""
+    lines = []
+    for name in clients:
+        own = [h for h in records if name.lower() in h["text"].lower()]
+        # De préférence la fiche « Qu'a réalisé SoWhen? pour X ? » plutôt
+        # qu'un témoignage ou un détail technique.
+        record = min(own, key=_record_rank) if own else None
+        if record:
+            lines.append(_record_answer(record["text"]))
+    return "Oui. " + " ".join(lines)
+
+
 def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True."""
     print("\n" + "=" * 78)
@@ -1020,8 +1158,10 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     # Registre de la personne, sur sa question d'origine (le japonais n'en a pas).
     register = _register(q, full_history) if lang == "fr" else None
     conversational, query = classify(q_work)
+    own_query = query
     if not conversational and lang != "ja":
         query = canonical_terms(query)
+        own_query = query
         contextual = contextualize_query(query, gen_history)
         if contextual != query:
             print("(relance : requête enrichie :", contextual + ")")
@@ -1088,6 +1228,43 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     # suffixe « de SoWhen ? » y fait remonter les questions sur le CEO.
     rag_query = query if entity else retrieval_query(query)
     hits = retrieve(rag_query, embedder, emb, docs, top_k=args.top_k)
+    sector, sector_records = [], []
+    ask_history = gen_history
+    if not entity and lang == "fr" and not _CITED.search(_normalize(query)):
+        # Le secteur de la question elle-même prime (« et dans l'énergie ? »
+        # après l'automobile) ; à défaut, celui de la relance enrichie.
+        own_sector = sector_clients(_normalize(own_query), about=_normalize(query))
+        clients = own_sector or sector_clients(_normalize(query))
+        if clients:
+            extra, sector = sector_hits(clients, embedder, emb, docs)
+            if sector:
+                print("(secteur : projets de", ", ".join(sector) + ")")
+                # Fiches du secteur seules : les extraits génériques ajoutés à
+                # côté faisaient attribuer à SoWhen? des projets d'autres
+                # (« Hyundai » cité dans un article, « Turbo Killer » en énergie).
+                hits = sector_records = extra
+                names = ", ".join(sector)
+                follow_up = bool(own_sector) and own_query != query
+                if follow_up:
+                    # Relance (« et dans l'énergie ? ») : la requête enrichie
+                    # mêle l'ancien secteur ; on ne garde que le nouveau.
+                    rag_query = (f"Quels projets SoWhen? a-t-il réalisés dans ce secteur "
+                                 f"(« {own_query} ») ?")
+                if follow_up or len(sector) == 1:
+                    # Sans consigne, le modèle 3B pioche l'extrait le plus
+                    # générique (une liste de clients) au lieu de la fiche.
+                    rag_query += (f" (Présente ce que SoWhen? a réalisé pour {names}, "
+                                  "d'après les extraits.)")
+                else:
+                    # Plusieurs clients : la simple liste les fait tous citer
+                    # (une consigne « présente » n'en fait citer qu'un).
+                    rag_query += (f" (Projets de SoWhen? liés à ce secteur dans "
+                                  f"les extraits : {names}.)")
+                if own_sector and gen_history:
+                    # Avec l'historique, le modèle 3B recopie la liste du secteur
+                    # précédent : la question nomme son secteur, elle se suffit.
+                    print("(secteur cité : génération sans historique)")
+                    ask_history = []
     best = max((h["cos"] for h in hits), default=0.0)
     min_score = getattr(args, "min_score", config.MIN_RETRIEVAL_SCORE)
     soft_score = getattr(args, "soft_min_score", SOFT_MIN_SCORE)
@@ -1105,6 +1282,9 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         overlap = _overlap(_content_terms(query), hits)
         grounded = best >= min_score and (in_scope or overlap)
         cautious = (not grounded) and best >= soft_score and in_scope and overlap
+        if sector:
+            # Les extraits viennent des fiches des clients du secteur.
+            grounded, cautious = True, False
 
     if not grounded and not cautious:
         # Hors sujet ou extraits non probants : aucune génération (le LoRA
@@ -1117,34 +1297,47 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         print(f"(extraits limites : similarité max {best:.3f} < {min_score:.2f} — "
               "réponse prudente)")
 
-    history_chars = sum(len(m["content"]) for m in gen_history)
+    history_chars = sum(len(m["content"]) for m in ask_history)
     budget = max(2500, CONTEXT_CHAR_BUDGET - history_chars)
     hits, dropped = fit_hits(hits, budget)
     if dropped:
         print(f"(contexte réduit : {dropped} source(s) écartée(s) pour tenir dans -c 4096)")
 
     answer, data = ask(rag_query, hits, max_tokens=args.max_tokens,
-                       temperature=args.temperature, history=gen_history,
+                       temperature=args.temperature, history=ask_history,
                        cautious=cautious, entity=entity, lang=lang, register=register)
     answer = _strip_meta(answer)
     previous = [m["content"] for m in gen_history or [] if m.get("role") == "assistant"]
-    if previous and _repeats(answer, previous):
-        # Même réponse qu'un tour précédent : on retire les extraits qui l'ont
-        # fournie et on régénère sans historique (sinon il est recopié).
-        fresh = [h for h in hits if not _copied_from(h, previous)]
-        print(f"(réponse déjà donnée : régénération avec {len(fresh)} extrait(s) non utilisés)")
-        retry = None
-        if fresh:
-            retry, data = ask(rag_query, fresh, max_tokens=args.max_tokens,
-                              temperature=args.temperature, history=None,
-                              cautious=cautious, entity=entity, lang=lang,
-                              register=register)
-            retry = _strip_meta(retry)
-        if retry and not _repeats(retry, previous):
-            answer, hits = retry, fresh
-        else:
-            answer = (_ALREADY_SAID_EN if lang == "en"
-                      else _ALREADY_SAID_TU if register == "tu" else _ALREADY_SAID)
+    before = _previous_sentences(previous)
+    if previous:
+        # Phrases déjà dites (la même liste d'exemples d'un tour à l'autre) :
+        # retirées ; s'il ne reste rien, c'est toute la réponse qui est répétée.
+        deduped, repeated = _drop_sentences(answer, lambda s: _said_before(s, before))
+        if _repeats(answer, previous) or (repeated and not deduped):
+            # On retire les extraits qui ont fourni la réponse précédente et on
+            # régénère sans historique (sinon il est recopié).
+            fresh = [h for h in hits if not _copied_from(h, previous)]
+            print(f"(réponse déjà donnée : régénération avec {len(fresh)} extrait(s) non utilisés)")
+            retry = None
+            if fresh:
+                retry, data = ask(rag_query, fresh, max_tokens=args.max_tokens,
+                                  temperature=args.temperature, history=None,
+                                  cautious=cautious, entity=entity, lang=lang,
+                                  register=register)
+                retry, _ = _drop_sentences(_strip_meta(retry),
+                                           lambda s: _said_before(s, before))
+            if retry and not _repeats(retry, previous):
+                answer, hits = retry, fresh
+            else:
+                answer = (_ALREADY_SAID_EN if lang == "en"
+                          else _ALREADY_SAID_TU if register == "tu" else _ALREADY_SAID)
+        elif repeated:
+            print(f"(phrase(s) déjà dite(s) retirée(s) : {len(repeated)})")
+            answer = deduped
+    if sector and (_SECTOR_DENIAL.search(_normalize(answer)) or not answer.strip()):
+        # Le modèle 3B nie parfois tout projet malgré les fiches du secteur.
+        print("(secteur : réponse niant les projets remplacée par les fiches)")
+        answer = sector_summary(sector_records, sector)
     if entity:
         # Le modèle ne doit attribuer que des rôles réellement présents dans les
         # extraits (ou l'invite système).
