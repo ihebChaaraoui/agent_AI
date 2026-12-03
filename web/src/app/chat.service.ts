@@ -10,11 +10,14 @@ export interface Source {
 export interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  /** Signature reçue avec la réponse : l'API ignore un tour assistant sans elle. */
+  signature?: string;
 }
 
 export interface ChatReply {
   answer: string;
   sources: Source[];
+  signature: string;
 }
 
 const MAX_HISTORY = 12;

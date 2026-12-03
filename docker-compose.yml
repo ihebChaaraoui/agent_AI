@@ -37,6 +37,9 @@ services:
       GGUF_HOST: llama
       GGUF_PORT: "8091"
       API_TOKEN: ${API_TOKEN:?définir API_TOKEN dans .env}
+      # Clé de signature de l'historique (optionnelle : aléatoire à chaque
+      # démarrage sinon, et les conversations en cours perdent leur contexte).
+      HISTORY_SECRET: ${HISTORY_SECRET:-}
     depends_on:
       - llama
     expose:

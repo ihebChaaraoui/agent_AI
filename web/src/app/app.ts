@@ -6,6 +6,7 @@ interface Message {
   role: 'user' | 'assistant';
   text: string;
   sources?: Source[];
+  signature?: string;
   error?: boolean;
 }
 
@@ -67,7 +68,11 @@ export class App {
     // Historique = tours précédents réussis (les erreurs ne comptent pas).
     const history: ChatTurn[] = this.messages()
       .filter((m) => !m.error)
-      .map((m) => ({ role: m.role, content: m.text }));
+      .map((m) =>
+        m.role === 'assistant'
+          ? { role: m.role, content: m.text, signature: m.signature }
+          : { role: m.role, content: m.text },
+      );
 
     this.messages.update((list) => [...list, { role: 'user', text: question }]);
     this.draft.set('');
@@ -77,7 +82,12 @@ export class App {
       next: (reply) => {
         this.messages.update((list) => [
           ...list,
-          { role: 'assistant', text: reply.answer, sources: reply.sources },
+          {
+            role: 'assistant',
+            text: reply.answer,
+            sources: reply.sources,
+            signature: reply.signature,
+          },
         ]);
         this.pending.set(false);
       },
