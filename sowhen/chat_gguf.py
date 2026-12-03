@@ -239,7 +239,7 @@ _META_TAIL = re.compile(
 _SOURCE_ECHO = re.compile(
     r"\[(?:source\b[^\]\n]*"
     r"|[^\]\n]*\b(?:similarit[ée]|score)\s*[=:][^\]\n]*"
-    r"|\s*[a-z]+_[a-z0-9_]+\s*)\]",
+    r"|\s*[a-z]+_[a-z0-9_]+(?:\s*[|,;]\s*[a-z]+_[a-z0-9_]+)*\s*)\]",
     re.IGNORECASE)
 # En mode collect, le serveur ajoute lui-même les sources : un « Sources : »
 # laissé en fin de texte par l'adapter n'a plus rien à annoncer, même suivi des
@@ -539,20 +539,85 @@ _BOSS_WORDS = re.compile(
     r"\b(?:big\s+boss|grand\s+chef|boss|patron(?:ne)?s?"
     r"|chef(?:fe)?s?(?!\s*(?:de|d')\s*(?!so\s*when)\w))\b",
     re.IGNORECASE)
-_ADDRESSES_SOWHEN = re.compile(r"\b(vous|vos|votre|tu|tes|ton|ta|sowhen|so when)\b")
+_ADDRESSES_SOWHEN = re.compile(
+    r"\b(vous|vos|votre|tu|tes|ton|ta|sowhen|so when|you|your|guys)\b")
 _CLIENT_CONTEXT = re.compile(r"\b(pour|chez|de|du)\s+[A-Z]")
+# « le boss de michelin », « patron chez Renault » : direction d'une autre entité.
+_BOSS_OF_OTHER = re.compile(
+    r"\b(?:boss|patron(?:ne)?s?|chef(?:fe)?s?|ceo)\s+(?:de|du|d|chez)\s+(?!so\s*when)\w")
+
+# Mots familiers ou rares que le corpus n'emploie pas, remplacés partout
+# (« vous faites de la mocap ? » : 0,45 ; « … motion capture ? » : 0,67).
+_WORD_SYNONYMS = [(re.compile(p, re.IGNORECASE), r) for p, r in (
+    (r"\bmocap\b", "motion capture"),
+    (r"\b(?:boulot|job|taf)s?\b", "métier"),
+    (r"\bboss(?:é|e|ez|es|ent|er|ons)?\b(?=\s+(?:avec|pour|chez|sur)\b)", "travaillé"),
+)]
+# Questions courtes qui ne sont QUE cette intention : remplacées par la question
+# du corpus, la seule formulation qui remonte la bonne fiche au-dessus du seuil.
+# (motif sur le texte normalisé, question canonique)
+_INTENTS = [(re.compile(p), q) for p, q in (
+    (r"\b(prix|tarifs?)\b|\bcombien (vous |tu )?(prenez|prends|facturez|demandez|coute)",
+     "Quels sont les prix et combien coûte un projet avec SoWhen ?"),
+    (r"\bquoi comme (metier|boulot|job|taf|travail)\b|\b(faites|fais) quoi dans la vie\b"
+     r"|\b(votre|ton|vos|tes) (metiers?|boulot|job|taf)\b",
+     "Quels sont les métiers de SoWhen ?"),
+    (r"\b(etes|es) (vous |tu )?(ou|situes?|bases?|installes?|localises?)\b"
+     r"|\bou (etes|es) (vous|tu)\b|\b(votre|ton|vos) (adresse|locaux|bureaux)\b",
+     "Où est situé SoWhen ?"),
+    (r"\b(recrut\w*|embauch\w*|postuler|candidatures?|stages?|stagiaires?|alternances?"
+     r"|emplois?|hiring)\b",
+     "Comment postuler ou faire un stage chez SoWhen ?"),
+    (r"\b(travaill\w*|boss\w*) (avec|pour) qui\b|\b(vos|tes|quels) clients\b",
+     "Pour quels clients SoWhen a-t-il réalisé des projets ?"),
+    (r"\bwhat do (you|u)( guys)? (sell|offer)\b|\bwhat (services|products) do (you|u)\b",
+     "What services does SoWhen offer?"),
+)]
+# « vous avez bossé pour michelin ? » -> « Qu'a réalisé SoWhen pour michelin ? »
+_WORKED_FOR = re.compile(
+    r"\b(?:avez|as)(?:\s+vous|\s+tu)?\s+(?:deja\s+)?(?:bosse|travaille|fait\s+\w+|realise\s+\w+)"
+    r"\s+(?:pour|avec)\s+([a-z0-9][\w-]*)")
+_INTENT_FILLER = set("""
+faites fais fait quoi comme etes ouvert vous comment combien est sont quels quelles
+quel quelle avez prenez coute coutent svp stp alors donc dites elle ils elles
+""".split())
+
+
+def _intent_rewrite(query, norm):
+    for pattern, canonical in _INTENTS:
+        m = pattern.search(norm)
+        if not m:
+            continue
+        leftover = _content_terms(norm[:m.start()] + " " + norm[m.end():])
+        if not (leftover - _INTENT_FILLER - _SMALLTALK_FILLER):
+            return canonical
+    return None
 
 
 def canonical_terms(query):
     # « offres » seul ne fait pas remonter la fiche services (0,55) ; « services
     # et offres » oui (0,66-0,74) et apporte le terme commun exigé par le garde-fou.
+    for pattern, repl in _WORD_SYNONYMS:
+        query = pattern.sub(repl, query)
     norm = _normalize(query)
-    if not _ADDRESSES_SOWHEN.search(norm):
-        return query
+    worked = _WORKED_FOR.search(norm)
+    if worked:
+        return f"Qu'a réalisé SoWhen pour {worked.group(1).capitalize()} ?"
+    if _ADDRESSES_SOWHEN.search(norm):
+        rewritten = _intent_rewrite(query, norm)
+        if rewritten:
+            return rewritten
     # « vos produits pour Valeo », « le patron de Renault » : il s'agit d'un client.
     if _CLIENT_CONTEXT.search(query.replace("SoWhen", "sowhen")):
         return query
-    query = _BOSS_WORDS.sub("CEO", query, count=1)
+    if _BOSS_OF_OTHER.search(norm):
+        return query
+    # « c qui le boss » ne nomme personne d'autre : dans cet assistant, c'est
+    # la direction de SoWhen?.
+    boss = "CEO" if _ADDRESSES_SOWHEN.search(norm) else "CEO de SoWhen"
+    query = _BOSS_WORDS.sub(boss, query, count=1)
+    if not _ADDRESSES_SOWHEN.search(_normalize(query)):
+        return query
     return _PRODUCT_WORDS.sub("services et offres", query, count=1)
 
 
@@ -566,7 +631,9 @@ def contextualize_query(query, history):
     if not previous:
         return query
     norm = _normalize(query)
-    if _SOWHEN_MARK.search(norm):
+    # Seul un sujet explicite dispense du contexte : « vous avez des exemples ? »
+    # contient « vous » mais n'a pas de sujet propre.
+    if re.search(r"\b(sowhen|so when)\b", norm):
         return query
     if len(_content_terms(query)) >= 3 and not _FOLLOWUP.search(norm):
         return query
