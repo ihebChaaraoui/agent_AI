@@ -485,6 +485,80 @@ def common_words(docs):
     return _VOCAB[key]
 
 
+def _words(text):
+    return set(_normalize(text).replace("?", " ").split())
+
+
+def named_first(query, hits, embedder, emb, docs, limit=3):
+    """Remonte les fiches qui contiennent un nom propre du corpus cité dans la
+    question (« Takolor », « Multivert ») : l'embedder pèse peu un nom rare et
+    laissait passer devant une fiche générique sur SoWhen?, voire hors des 50
+    premiers (« Takolor fait quoi exactement ? »). On cherche donc le nom dans
+    tout le corpus ; entre ces fiches, l'ordre de similarité est gardé."""
+    terms = {w for w in _words(query) if len(w) >= 4} & proper_words(docs)
+    terms -= {"sowhen", "when"}
+    if not terms:
+        return hits, []
+    index = _proper_index(docs)
+    ids = set().union(*(index.get(t, set()) for t in terms))
+    if not ids:
+        return hits, []
+    named = [h for h in retrieve(query, embedder, emb, docs, top_k=len(docs))
+             if h["id"] in ids][:limit]
+    found = sorted(terms & set().union(*(_words(h["text"]) for h in named)))
+    seen = {h["id"] for h in named}
+    return (named + [h for h in hits if h["id"] not in seen])[:len(hits)], found
+
+
+def exact_record(question, hits, max_chars=300, threshold=0.95):
+    """Fiche courte dont la question associée est celle posée (au mot près)."""
+    asked = re.sub(r"[\s?]+", " ", _normalize(question)).strip()
+    if len(asked.split()) < 3:
+        return None
+    for h in hits[:3]:
+        head, sep, body = h["text"].partition("Réponse / extrait :")
+        if not sep or len(body.strip()) > max_chars:
+            continue
+        their = re.sub(r"[\s?]+", " ", _normalize(head.split("Question associée :", 1)[-1])).strip()
+        if difflib.SequenceMatcher(None, asked, their).ratio() >= threshold:
+            return h
+    return None
+
+
+_PROPER = {}
+_PROPER_INDEX = {}
+
+
+def _proper_index(docs):
+    """Nom propre -> identifiants des fiches qui le contiennent."""
+    key = id(docs)
+    if key not in _PROPER_INDEX:
+        proper = proper_words(docs)
+        index = {}
+        for d in docs:
+            for w in _words(d.get("text", "")) & proper:
+                index.setdefault(w, set()).add(d["id"])
+        _PROPER_INDEX.clear()
+        _PROPER_INDEX[key] = index
+    return _PROPER_INDEX[key]
+
+
+def proper_words(docs):
+    """Mots que le corpus n'écrit qu'avec une majuscule, en milieu de phrase
+    (noms propres : « Takolor », « Multivert » ; pas « Écris » en début de
+    phrase), hors URL."""
+    key = id(docs)
+    if key not in _PROPER:
+        words = set()
+        for d in docs:
+            text = _URLISH.sub(" ", d.get("text", "") + " " + d.get("question", ""))
+            for w in re.findall(r"(?<=[a-zà-ÿ0-9,;'’] )[A-ZÀ-Ý][A-Za-zÀ-ÿ'’-]*", text):
+                words.update(_normalize(w).split())
+        _PROPER.clear()
+        _PROPER[key] = words - common_words(docs)
+    return _PROPER[key]
+
+
 def unknown_names(sentence, facts_words, common, question_words=frozenset()):
     """Noms propres de la phrase absents des faits. Un nom tiré de la question
     n'est toléré que dans une phrase négative (« je n'ai pas d'information sur
@@ -1228,9 +1302,21 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     # suffixe « de SoWhen ? » y fait remonter les questions sur le CEO.
     rag_query = query if entity else retrieval_query(query)
     hits = retrieve(rag_query, embedder, emb, docs, top_k=args.top_k)
+    if lang != "ja":
+        hits, named = named_first(rag_query, hits, embedder, emb, docs)
+        if named:
+            print("(nom cité : fiches de", ", ".join(named), "en tête)")
+    exact = exact_record(own_query, hits) if lang == "fr" and not entity else None
+    if exact:
+        # La question est celle d'une fiche courte : le modèle ne reçoit qu'elle
+        # (avec d'autres fiches, il résumait la plus longue et ignorait celle-ci,
+        # corrigée à la main).
+        print("(fiche exacte :", exact["id"] + ")")
+        hits = [exact]
     sector, sector_records = [], []
     ask_history = gen_history
-    if not entity and lang == "fr" and not _CITED.search(_normalize(query)):
+    if (not exact and not entity and lang == "fr"
+            and not _CITED.search(_normalize(query))):
         # Le secteur de la question elle-même prime (« et dans l'énergie ? »
         # après l'automobile) ; à défaut, celui de la relance enrichie.
         own_sector = sector_clients(_normalize(own_query), about=_normalize(query))
@@ -1282,8 +1368,9 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         overlap = _overlap(_content_terms(query), hits)
         grounded = best >= min_score and (in_scope or overlap)
         cautious = (not grounded) and best >= soft_score and in_scope and overlap
-        if sector:
-            # Les extraits viennent des fiches des clients du secteur.
+        if sector or exact:
+            # Les extraits viennent des fiches des clients du secteur, ou de la
+            # fiche dont la question est celle posée.
             grounded, cautious = True, False
 
     if not grounded and not cautious:
@@ -1307,6 +1394,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
                        temperature=args.temperature, history=ask_history,
                        cautious=cautious, entity=entity, lang=lang, register=register)
     answer = _strip_meta(answer)
+    generated = answer
     previous = [m["content"] for m in gen_history or [] if m.get("role") == "assistant"]
     before = _previous_sentences(previous)
     if previous:
@@ -1363,6 +1451,12 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
                         if m.get("role") == "assistant")
         answer, fixed = _guard_names(answer, facts + " " + said, docs, q_work, lang,
                                      register)
+    if exact and answer != generated:
+        # Un contrôle a dû couper la reformulation (« UEFN » ajouté par le
+        # modèle) : la réponse de la fiche, telle quelle, est plus sûre.
+        print("(fiche exacte : reformulation retouchée, réponse de la fiche reprise)")
+        answer = exact["text"].split("Réponse / extrait :", 1)[1].strip()
+        fixed = False
     if not fixed:
         answer = ensure_language(answer, lang)
     usage = data.get("usage", {})
