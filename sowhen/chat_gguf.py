@@ -247,6 +247,17 @@ _LANG_RULE_EN = (
     "\n\nThe user's question is in English: answer entirely in English, even if "
     "the excerpts are in French.")
 _LANG_ONLY_EN = "\n\nAnswer entirely in English."
+# Génération directe en japonais (config.JA_DIRECT) : consignes en anglais, que
+# le modèle suit mieux ; noms propres et chiffres restent lisibles par les
+# garde-fous (alphabet latin, chiffres arabes).
+_LANG_RULE_JA = (
+    "\n\nThe user's question is in Japanese: answer entirely in Japanese, in the "
+    "polite form (desu/masu), even if the excerpts are in French or English. Keep "
+    "SoWhen? and every proper noun (clients, people, products, software) in Latin "
+    "letters, and write numbers with Arabic digits.")
+_LANG_ONLY_JA = (
+    "\n\nAnswer entirely in Japanese, in the polite form (desu/masu). Keep SoWhen? "
+    "in Latin letters.")
 
 # Questions d'action génériques (« comment créer une entreprise », « comment
 # devenir chef de projet ») : un mot du périmètre suffit à faire remonter des
@@ -678,29 +689,46 @@ def _trim_unfinished(answer, data):
     return answer[:ends[-1]].strip() if ends and ends[-1] > len(answer) // 3 else answer
 
 
-def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
-        history=None, cautious=False, entity=False, lang="fr", register=None):
+def generation_lang(lang):
+    """Langue dans laquelle le modèle écrit. Le japonais est généré en français
+    puis traduit (les garde-fous lisent du français), sauf avec JA_DIRECT."""
+    return "fr" if lang == "ja" and not config.JA_DIRECT else lang
+
+
+def rag_messages(question, hits, history=None, cautious=False, entity=False,
+                 lang="fr", register=None):
+    """Messages envoyés au modèle pour une réponse fondée sur des extraits.
+    Seule source de ce format : l'inférence (ask) et le jeu d'entraînement
+    (sowhen/sft) le rendent par cette fonction."""
     messages = build_messages(question, hits)
-    # Le japonais est généré en français puis traduit : la génération reste ainsi
-    # contrôlable (rôles, nombres) par les garde-fous, qui lisent du français.
-    gen_lang = "fr" if lang == "ja" else lang
-    pre = {"en": "IMPORTANT: write the whole answer in English.\n\n"}.get(gen_lang, "")
+    gen_lang = generation_lang(lang)
+    latin = gen_lang == "fr"
+    pre = {"en": "IMPORTANT: write the whole answer in English.\n\n",
+           "ja": "IMPORTANT: write the whole answer in Japanese.\n\n"}.get(gen_lang, "")
     extra = ""
     if cautious:
-        extra += _CAUTIOUS_EN if gen_lang == "en" else _CAUTIOUS
+        extra += _CAUTIOUS if latin else _CAUTIOUS_EN
     if entity:
-        extra += _ENTITY_RULE_EN if gen_lang == "en" else _ENTITY_RULE
-    extra += _LANG_RULE_EN if gen_lang == "en" else ""
-    extra += _STYLE_EN if gen_lang == "en" else _STYLE
+        extra += _ENTITY_RULE if latin else _ENTITY_RULE_EN
+    extra += {"en": _LANG_RULE_EN, "ja": _LANG_RULE_JA}.get(gen_lang, "")
+    extra += _STYLE if latin else _STYLE_EN
     if gen_lang == "fr" and register:
         extra += _REGISTER_RULE[register]
     messages[0] = {"role": "system", "content": pre + messages[0]["content"] + extra}
-    tail = {"en": "\n\n(Answer entirely in English, not French.)"}.get(gen_lang)
+    tail = {"en": "\n\n(Answer entirely in English, not French.)",
+            "ja": "\n\n(Answer entirely in Japanese.)"}.get(gen_lang)
     if tail:
         messages[1] = {"role": "user",
                        "content": messages[1]["content"] + tail}
     if history:
         messages = [messages[0]] + _short_history(history) + messages[1:]
+    return messages
+
+
+def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
+        history=None, cautious=False, entity=False, lang="fr", register=None):
+    messages = rag_messages(question, hits, history=history, cautious=cautious,
+                            entity=entity, lang=lang, register=register)
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.2}
     with _LLM_LOCK:
@@ -936,10 +964,14 @@ def retrieval_query(core):
     return core.rstrip(" ?.") + " de SoWhen ?"
 
 
-def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
-                     lang="fr", register=None):
-    if lang == "en":
+def conversation_messages(question, history=None, lang="fr", register=None):
+    """Messages envoyés au modèle pour une réponse de conversation (sans extraits).
+    Seule source de ce format, comme rag_messages."""
+    gen_lang = generation_lang(lang)
+    if gen_lang == "en":
         identity, tone, lang_rule = _IDENTITY_LINE_EN, _TONE_EN, _LANG_ONLY_EN
+    elif gen_lang == "ja":
+        identity, tone, lang_rule = _IDENTITY_LINE_EN, _TONE_EN, _LANG_ONLY_JA
     else:
         identity = ("\n\nTu ne t'attribues ni prénom ni nom propre : tu es simplement "
                     "l'assistant officiel de SoWhen?.")
@@ -948,6 +980,13 @@ def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
     messages = [{"role": "system", "content": system}]
     messages += _short_history(history)
     messages.append({"role": "user", "content": question})
+    return messages
+
+
+def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
+                     lang="fr", register=None):
+    messages = conversation_messages(question, history=history, lang=lang,
+                                     register=register)
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.15}
     with _LLM_LOCK:
@@ -1200,14 +1239,22 @@ def sector_summary(records, clients):
     return "Oui. " + " ".join(lines)
 
 
-def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
-    """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True."""
+def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=None):
+    """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True.
+    trace : dict optionnel rempli avec le chemin suivi (route, requête envoyée,
+    extraits, drapeaux), pour le jeu d'entraînement et l'évaluation."""
     print("\n" + "=" * 78)
     print("QUESTION :", q)
     full_history = history or []
     history = trim_history(history)
 
-    def _result(text, sources=None):
+    def _trace(**kw):
+        if trace is not None:
+            trace.update(kw)
+
+    def _result(text, sources=None, route=None):
+        if route:
+            _trace(route=route)
         if collect:
             return {"answer": text, "sources": sources or []}
         return text
@@ -1240,8 +1287,13 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         if contextual != query:
             print("(relance : requête enrichie :", contextual + ")")
             query = contextual
+    # Japonais direct : le modèle lit la question d'origine et répond en japonais ;
+    # la recherche, elle, reste faite sur la traduction française.
+    q_model = q if lang == "ja" and config.JA_DIRECT else q_work
+    _trace(lang=lang, register=register, q_work=q_work)
     if conversational:
-        answer, data = ask_conversation(q_work, history=gen_history, lang=lang,
+        _trace(route="smalltalk", question=q_model, history=gen_history)
+        answer, data = ask_conversation(q_model, history=gen_history, lang=lang,
                                         register=register)
         # L'adapter ajoute aussi « Sources : » aux réponses de politesse. Sans
         # extraits, seuls les chiffres de l'invite système sont autorisés.
@@ -1268,17 +1320,17 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
             print("RÉPONSE :", unconfirmed)
             print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
-            return _result(unconfirmed)
+            return _result(unconfirmed, route="fixed:role")
         elif _CITED.search(norm_query):
             entity = True
         elif not _SOWHEN_MARK.search(norm_query):
             print("RÉPONSE :", unknown)
             print("(identité hors équipe SoWhen? — réponse non générée)")
-            return _result(unknown)
+            return _result(unknown, route="fixed:unknown_person")
     elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
         print("RÉPONSE :", unconfirmed)
         print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
-        return _result(unconfirmed)
+        return _result(unconfirmed, route="fixed:role")
     elif _CITED.search(norm_query):
         entity = True
 
@@ -1296,7 +1348,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     if _GENERIC_ACTION.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
         print("RÉPONSE :", out_of_scope)
         print("(question d'action hors périmètre — pas de génération)")
-        return _result(out_of_scope)
+        return _result(out_of_scope, route="fixed:generic_action")
 
     # Pour une entité citée, la question seule retrouve mieux sa fiche : le
     # suffixe « de SoWhen ? » y fait remonter les questions sur le CEO.
@@ -1378,7 +1430,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         # invente sinon), réponse fixe et honnête.
         print("RÉPONSE :", out_of_scope)
         print("(hors périmètre — pas de génération, aucune source)")
-        return _result(out_of_scope)
+        return _result(out_of_scope, route="fixed:out_of_scope")
 
     if cautious:
         print(f"(extraits limites : similarité max {best:.3f} < {min_score:.2f} — "

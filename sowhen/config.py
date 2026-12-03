@@ -23,7 +23,14 @@ BASE_MODEL_4BIT = MODELS_DIR / "Llama-3.2-3B-Instruct-bnb-4bit"
 SERVER_EXE = Path(r"C:\Users\TAKOS-Dev\.unsloth\llama.cpp\build\bin\Release\llama-server.exe")
 CUDA_DLL_DIR = r"C:\Users\TAKOS-Dev\.unsloth\studio\unsloth_studio\Lib\site-packages\torch\lib"
 BASE_GGUF = Path(r"C:\Users\TAKOS-Dev\.ollama\models\Llama-3.2-3B-Instruct-Q4_K_M.gguf")
-LORA_GGUF = GGUF_DIR / "sowhen-lora-adapter-v5.gguf"
+# Adaptateur servi : v5 par défaut ; SOWHEN_LORA=sowhen-lora-adapter-v6.gguf
+# (nom de fichier dans sowhen-gguf/, ou chemin complet) pour passer à un autre.
+LORA_GGUF = GGUF_DIR / os.environ.get("SOWHEN_LORA", "sowhen-lora-adapter-v5.gguf")
+
+# Japonais : par défaut, réponse générée en français puis traduite (LoRA coupé).
+# SOWHEN_JA_DIRECT=1 : le modèle répond directement en japonais (adaptateur v6,
+# entraîné sur des réponses japonaises).
+JA_DIRECT = os.environ.get("SOWHEN_JA_DIRECT", "0") == "1"
 
 GGUF_PORT = int(os.environ.get("GGUF_PORT", "8091"))
 MIN_RETRIEVAL_SCORE = 0.61
@@ -49,7 +56,10 @@ SYSTEM_PROMPT = (
     "d'inventer."
 )
 
-_CITE = True
+# Désactivé par défaut : l'API n'appelle jamais set_cite_sources, et la consigne
+# « termine par Sources : » faisait écrire au modèle des lignes « Sources : qa_… »
+# que _strip_meta devait ensuite retirer. Le jeu v6 est rendu sans elle.
+_CITE = False
 
 
 def set_cite_sources(enabled):
