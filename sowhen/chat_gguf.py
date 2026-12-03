@@ -17,6 +17,7 @@ Usage :
 """
 
 import argparse
+import difflib
 import json
 import re
 import sys
@@ -197,7 +198,41 @@ _NO_FIGURE_JA = (
     "SoWhen? の公式データにはその数値がないため、推測でお答えすることは控えます。"
     "正確な情報は、公式サイトのお問い合わせフォームからスタジオにご確認ください。"
 )
-_NO_FIGURE_NOTE = "Je n'ai pas d'autre chiffre à ce sujet dans les données officielles de SoWhen?."
+# Le LoRA recopie volontiers sa réponse précédente quand la relance retrouve les
+# mêmes extraits (« vous avez déjà fait ce genre de chose ? » -> même fiche).
+_ALREADY_SAID = (
+    "Je vous ai déjà présenté ce que les données officielles de SoWhen? disent à ce "
+    "sujet. Voulez-vous que je détaille un autre projet, un service ou les tarifs ?"
+)
+_ALREADY_SAID_TU = (
+    "Je t'ai déjà présenté ce que les données officielles de SoWhen? disent à ce "
+    "sujet. Tu veux que je détaille un autre projet, un service ou les tarifs ?"
+)
+_ALREADY_SAID_EN = (
+    "I've already shared what SoWhen?'s official data says on this. Would you like "
+    "details on another project, a service or pricing?"
+)
+# Style des réponses RAG : le LoRA colle sinon des fiches entières, listes à
+# puces comprises (300 tokens, 80-120 s), et mélange des marques citées dans
+# d'autres extraits (« showroom utilisé par Balenciaga, Fortnite ou GTA »).
+_STYLE = (
+    "\n\nStyle : réponds comme dans une conversation, en 2 à 4 phrases, en "
+    "t'adressant directement à la personne. Pas de liste à puces, sauf si on te "
+    "demande une liste. Ne recopie pas les extraits mot pour mot : reformule "
+    "l'essentiel. N'associe un client, une marque, une date ou un chiffre à un "
+    "projet que si le même extrait les relie explicitement. Ne répète pas une "
+    "réponse déjà donnée plus haut dans la conversation."
+)
+_STYLE_EN = (
+    "\n\nStyle: answer conversationally, in 2 to 4 sentences, speaking directly to "
+    "the person. No bullet lists unless asked for a list. Do not copy the excerpts "
+    "verbatim: summarise. Only link a client, brand, date or figure to a project if "
+    "the same excerpt links them explicitly. Do not repeat an earlier answer."
+)
+# Tours assistant transmis au modèle : assez pour le fil de la conversation,
+# trop court pour être recopié.
+HISTORY_ANSWER_CHARS = 400
+_NO_FIGURE_NOTE ="Je n'ai pas d'autre chiffre à ce sujet dans les données officielles de SoWhen?."
 _NO_FIGURE_NOTE_EN = "I don't have any other figure on this in SoWhen?'s official data."
 _CAUTIOUS_EN = (
     "\n\nThe excerpts below are only loosely relevant: if you cannot answer with "
@@ -263,6 +298,32 @@ _CAUTIOUS = (
 _TONE = ("\n\nRéponds de façon naturelle et chaleureuse, en une ou deux phrases "
          "quand la question est simple.")
 
+# Registre : le LoRA passe au « tu » au fil de la conversation, même avec un
+# prospect qui vouvoie. On suit la personne. « vous / votre / vos » ne suffit
+# pas à conclure : il désigne souvent le studio (« tu sers à quoi ? … c'est
+# quoi votre spécialité »). Ce sont donc les formes en « tu » adressées à
+# l'assistant, ou une salutation familière, qui font tutoyer ; sinon on vouvoie.
+_TU_FORMS = re.compile(
+    r"\b(tu|toi|te|ton|ta|tes|t (es|as|aides?|appelles|sers|peux))\b"
+    r"|\b(peux|sais|fais|sers|connais|es|as)[ -]tu\b")
+_FAMILIAR_GREETING = re.compile(r"^\s*(salut|coucou|slt|yo|wesh|hey)\b")
+_REGISTER_RULE = {
+    "tu": ("\n\nLa personne te tutoie : tutoie-la aussi (« tu », « te », « ton »), "
+           "sur un ton amical."),
+    "vous": ("\n\nLa personne te vouvoie : vouvoie-la toujours (« vous », « votre »), "
+             "ne la tutoie jamais, même si elle reste familière."),
+}
+
+
+def _register(question, history=None):
+    """« tu » ou « vous » selon les messages de la personne (français)."""
+    texts = [m["content"] for m in history or [] if m.get("role") == "user"] + [question]
+    for text in texts:
+        norm = _normalize(text)
+        if _TU_FORMS.search(norm) or _FAMILIAR_GREETING.search(norm):
+            return "tu"
+    return "vous"
+
 # L'adapter termine parfois sa réponse en paraphrasant l'invite système
 # (« Les données officielles de SoWhen? mentionnent que… Je réponds uniquement… »).
 # On coupe ces fins méta, qui n'apportent rien et peuvent être maladroites.
@@ -287,6 +348,14 @@ _SOURCES_TAIL = re.compile(
     re.IGNORECASE)
 
 
+# « Sources : » suivi d'un texte libre court en toute fin de réponse, après une
+# phrase (« … vous intéresse? Sources : SoWhen?: Expérience & Production »).
+_SOURCES_FREE_TAIL = re.compile(
+    r"(?:(?<=[.!?…:])[ \t]+|\n+)\**(?:sources?|références?|references?)\**"
+    r"\s*:[^\n]{0,80}$",
+    re.IGNORECASE)
+
+
 def _strip_meta(answer):
     answer = _SOURCE_ECHO.sub("", answer)
     # Retirer un écho en milieu de phrase laisse « ici  et » ou « Réponse . » ;
@@ -294,7 +363,17 @@ def _strip_meta(answer):
     answer = re.sub(r"[ \t]{2,}", " ", answer)
     answer = re.sub(r"[ \t]+([.,])", r"\1", answer)
     answer = _META_TAIL.sub("", answer)
+    # « d'SoWhen? », « qu'SoWhen? », « l'SoWhen? » : le nom commence par une
+    # consonne, pas d'élision.
+    answer = re.sub(r"\b([dD])['’]\s?(?=SoWhen)", r"\1e ", answer)
+    answer = re.sub(r"\b([qQ]u)['’]\s?(?=SoWhen)", r"\1e ", answer)
+    answer = re.sub(r"\b[lL]['’]\s?(?=SoWhen)", "", answer)
     cleaned = _SOURCES_TAIL.sub("", answer).strip()
+    without_tail = _SOURCES_FREE_TAIL.sub("", cleaned).strip()
+    if without_tail != cleaned:
+        # « … de SoWhen? : Sources: … » laisse un deux-points orphelin.
+        without_tail = re.sub(r"\s*:$", ".", without_tail)
+    cleaned = without_tail
     return cleaned or answer.strip()
 
 
@@ -310,12 +389,18 @@ def drop_unverified_figures(answer, facts, min_letters=40):
     Renvoie (texte restant, nombres retirés). Une phrase sans chiffre ou dont
     tous les chiffres figurent dans les extraits est gardée telle quelle.
     """
+    return _drop_sentences(answer, lambda s: unverified_numbers(s, facts), min_letters)
+
+
+def _drop_sentences(answer, find_bad, min_letters=40):
+    """Retire les phrases où `find_bad(phrase)` trouve quelque chose.
+    Renvoie (texte restant, éléments trouvés)."""
     pieces = _SENTENCE_BREAK.split(answer)
     kept, removed = [], []
     for i in range(0, len(pieces), 2):
         sentence = pieces[i]
         sep = pieces[i + 1] if i + 1 < len(pieces) else ""
-        bad = unverified_numbers(sentence, facts)
+        bad = find_bad(sentence)
         if bad:
             removed += bad
             continue
@@ -352,6 +437,93 @@ def _guard_figures(answer, facts, lang, smalltalk=False):
     return f"{cleaned}\n\n{note}", False
 
 
+# Noms propres inventés : le LoRA cite des clients plausibles absents des
+# extraits (« clients automobiles comme Renault, Peugeot, Citroën »). Un mot à
+# majuscule est un nom propre s'il n'apparaît jamais en minuscules dans le
+# corpus (« Peugeot », « Michelin », « HP ») ; un mot courant mis en majuscule
+# (« Réalité Virtuelle », « Merci ») n'est donc jamais visé. Un nom propre doit
+# figurer dans les extraits ou l'invite système, sinon sa phrase est retirée.
+_CAPITALIZED = re.compile(r"(?<![A-Za-zÀ-ÿ0-9])[A-ZÀ-Ý][A-Za-zÀ-ÿ0-9&]*(?:[-'’][A-Za-zÀ-ÿ0-9]+)*")
+_SENTENCE_START = re.compile(r"(?:^|[.!?…:;«\"“(\[•*\n-])\s*$")
+_URLISH = re.compile(r"\S+\.(?:fr|com|net|org|io|be|ch|eu)\S*|https?://\S+|[@#]\w+")
+_NEGATION = re.compile(r"\b(pas|aucun|aucune|ni|jamais|rien|non|no|not|none|never)\b|\bn\s")
+_NAME_ALLOW = set("""
+sowhen france paris europe montreuil xr vr ar ia ai 3d ht ttc rgpd ui ux
+""".split())
+_VOCAB = {}
+_UNVERIFIED_NAME = (
+    "Je préfère ne pas citer de noms que les données officielles de SoWhen? ne "
+    "mentionnent pas. Je peux vous présenter les projets et clients qui y figurent."
+)
+_UNVERIFIED_NAME_TU = (
+    "Je préfère ne pas citer de noms que les données officielles de SoWhen? ne "
+    "mentionnent pas. Je peux te présenter les projets et clients qui y figurent."
+)
+_UNVERIFIED_NAME_EN = (
+    "I'd rather not name anyone SoWhen?'s official data doesn't mention. I can tell "
+    "you about the projects and clients it does include."
+)
+_UNVERIFIED_NAME_JA = (
+    "SoWhen? の公式データに記載のない名前を挙げることは控えます。"
+    "データに含まれるプロジェクトやクライアントについてならご紹介できます。"
+)
+
+
+def common_words(docs):
+    """Mots écrits au moins une fois en minuscules dans le corpus (hors URL)."""
+    key = id(docs)
+    if key not in _VOCAB:
+        words = set()
+        for d in docs:
+            text = _URLISH.sub(" ", d.get("text", "") + " " + d.get("question", ""))
+            for w in re.findall(r"(?<![A-Za-zÀ-ÿ])[a-zà-ÿ][a-zà-ÿ'’-]*", text):
+                words.update(_normalize(w).split())
+        _VOCAB.clear()
+        _VOCAB[key] = words
+    return _VOCAB[key]
+
+
+def unknown_names(sentence, facts_words, common, question_words=frozenset()):
+    """Noms propres de la phrase absents des faits. Un nom tiré de la question
+    n'est toléré que dans une phrase négative (« je n'ai pas d'information sur
+    Toyota »), jamais dans une confirmation (« oui, pour Toyota »)."""
+    negative = bool(_NEGATION.search(_normalize(sentence)))
+    bad = []
+    for m in _CAPITALIZED.finditer(sentence):
+        if _SENTENCE_START.search(sentence[:m.start()]):
+            continue
+        for part in _normalize(m.group(0)).replace("?", " ").split():
+            if (len(part) < 2 or part in facts_words or part in common
+                    or part in _NAME_ALLOW or part.isdigit()):
+                continue
+            if negative and part in question_words:
+                continue
+            bad.append(m.group(0))
+            break
+    return bad
+
+
+def _guard_names(answer, facts, docs, question, lang, register=None, smalltalk=False):
+    """Retire les phrases qui citent un nom propre absent des extraits.
+    Renvoie (réponse, fixe) comme _guard_figures."""
+    facts_words = set(_normalize(facts).replace("?", " ").split())
+    question_words = set(_normalize(question).replace("?", " ").split())
+    common = common_words(docs)
+    cleaned, removed = _drop_sentences(
+        answer, lambda s: unknown_names(s, facts_words, common, question_words),
+        min_letters=1 if smalltalk else 40)
+    if not removed:
+        return answer, False
+    print("VÉRIF : nom(s) absent(s) des extraits, phrase(s) retirée(s) ->",
+          ", ".join(sorted(set(removed))))
+    if not cleaned:
+        fixed = {"en": _UNVERIFIED_NAME_EN, "ja": _UNVERIFIED_NAME_JA}.get(lang)
+        if not fixed:
+            fixed = _UNVERIFIED_NAME_TU if register == "tu" else _UNVERIFIED_NAME
+        return fixed, True
+    return cleaned, False
+
+
 def fit_hits(hits, budget=CONTEXT_CHAR_BUDGET):
     hits = list(hits)
     dropped = 0
@@ -365,8 +537,47 @@ def trim_history(history, turns=HISTORY_TURNS):
     return (history or [])[-turns * 2:]
 
 
+def _short_history(history):
+    """Historique pour la génération : réponses passées raccourcies."""
+    out = []
+    for m in history or []:
+        content = m["content"]
+        if m.get("role") == "assistant" and len(content) > HISTORY_ANSWER_CHARS:
+            cut = content[:HISTORY_ANSWER_CHARS]
+            content = cut[:max(cut.rfind(". "), cut.rfind("\n"), 200) + 1].strip() + " […]"
+        out.append({"role": m["role"], "content": content})
+    return out
+
+
+def _repeats(answer, previous, threshold=0.6):
+    """Vrai si la réponse reprend l'une des réponses précédentes."""
+    a = _normalize(answer)[:800]
+    return any(difflib.SequenceMatcher(None, a, _normalize(p)[:800]).ratio() >= threshold
+               for p in previous)
+
+
+def _copied_from(hit, previous, threshold=0.5):
+    """Vrai si une réponse précédente a été tirée de cet extrait."""
+    words = set(_normalize(hit["text"]).split())
+    for p in previous:
+        terms = [w for w in _normalize(p).split() if len(w) >= 4]
+        if terms and sum(w in words for w in terms) / len(terms) >= threshold:
+            return True
+    return False
+
+
+def _trim_unfinished(answer, data):
+    """Coupée par max_tokens, la réponse finit au milieu d'une phrase : on
+    revient à la dernière phrase complète."""
+    finish = (data.get("choices") or [{}])[0].get("finish_reason")
+    if finish != "length":
+        return answer
+    ends = [m.end() for m in re.finditer(r"[.!?…](?=\s|$)", answer)]
+    return answer[:ends[-1]].strip() if ends and ends[-1] > len(answer) // 3 else answer
+
+
 def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
-        history=None, cautious=False, entity=False, lang="fr"):
+        history=None, cautious=False, entity=False, lang="fr", register=None):
     messages = build_messages(question, hits)
     # Le japonais est généré en français puis traduit : la génération reste ainsi
     # contrôlable (rôles, nombres) par les garde-fous, qui lisent du français.
@@ -378,19 +589,22 @@ def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
     if entity:
         extra += _ENTITY_RULE_EN if gen_lang == "en" else _ENTITY_RULE
     extra += _LANG_RULE_EN if gen_lang == "en" else ""
-    if pre or extra:
-        messages[0] = {"role": "system", "content": pre + messages[0]["content"] + extra}
+    extra += _STYLE_EN if gen_lang == "en" else _STYLE
+    if gen_lang == "fr" and register:
+        extra += _REGISTER_RULE[register]
+    messages[0] = {"role": "system", "content": pre + messages[0]["content"] + extra}
     tail = {"en": "\n\n(Answer entirely in English, not French.)"}.get(gen_lang)
     if tail:
         messages[1] = {"role": "user",
                        "content": messages[1]["content"] + tail}
     if history:
-        messages = [messages[0]] + list(history) + messages[1:]
+        messages = [messages[0]] + _short_history(history) + messages[1:]
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.2}
     with _LLM_LOCK:
         data = post(port, "/v1/chat/completions", payload)
-    return data["choices"][0]["message"]["content"].strip(), data
+    answer = data["choices"][0]["message"]["content"].strip()
+    return _trim_unfinished(answer, data), data
 
 
 def _normalize(text):
@@ -418,6 +632,36 @@ bonne plus tard bientot bot assistant chatbot plait stp svp thanks thank
 much lot great nice good again you your are what who
 """.split())
 _CLAUSE_SPLIT = re.compile(r"(?<=[.!?;,。！？、])\s*")
+# Accusés de réception du langage parlé (« ok tant pis », « trop bien »,
+# « d'accord », « c'est très clair », « bon bah ») : ils ne portent aucune
+# question. Collés à une vraie question, ils la faisaient refuser (« ok tant
+# pis. vous recrutez ? » -> hors périmètre ; seul : réponse).
+_ACK_WORDS = set("""
+ok okay oki accord dac bon bah ben bref super parfait top cool genial geniale
+trop tant pis clair claire note compris entendu vois ouais oui yes yep nickel
+impeccable excellent excellente interessant interessante waouh wow ouah ouf
+ah oh hmm euh ahh noted great perfect awesome sure alright fine bien
+""".split())
+_ACK_PREFIX = re.compile(
+    r"^\s*(?:(?:ok(?:ay|i)?|d\s*'?\s*accord|dac|bon|bah|ben|bref|super|parfait|cool"
+    r"|g[ée]nial|trop bien|tant pis|ah|oh|ouais|oui|wow|waouh|nickel|tr[èe]s bien"
+    r"|c\s*'?\s*est (?:not[ée]|clair|compris|parfait|top|cool|super))\b[\s,.:;!?-]*)+",
+    re.IGNORECASE)
+
+
+def strip_acks(text):
+    """Retire les accusés de réception en tête (« ok tant pis vous recrutez »)."""
+    stripped = _ACK_PREFIX.sub("", text, count=1).strip()
+    return stripped or text
+
+
+def _is_ack(clause):
+    """Vrai si le segment n'est qu'un accusé de réception (« trop bien ! »,
+    « c'est très clair », « bon bah »)."""
+    words = _normalize(clause).split()
+    if not words or not any(w in _ACK_WORDS for w in words):
+        return False
+    return not (_content_terms(clause) - _ACK_WORDS - _SMALLTALK_FILLER)
 
 
 def _is_smalltalk(clause):
@@ -437,7 +681,7 @@ def _is_smalltalk(clause):
             raw = p.sub("", raw)
     if not hit:
         return False
-    rest = _content_terms(norm) - _SMALLTALK_FILLER
+    rest = _content_terms(norm) - _SMALLTALK_FILLER - _ACK_WORDS
     return not rest and len(_JA_CHARS.findall(raw)) <= 3
 
 
@@ -453,8 +697,10 @@ def classify(question):
     """
     stripped = strip_greetings(question)
     core = stripped or question
+    # « d'accord. et vous êtes où ? » : l'accusé de réception ne compte pas.
+    core = strip_acks(core)
     clauses = [c for c in _CLAUSE_SPLIT.split(core) if c.strip(" .,!?;:-。！？、")]
-    talk = [c for c in clauses if _is_smalltalk(c)]
+    talk = [c for c in clauses if _is_smalltalk(c) or _is_ack(c)]
     if talk:
         rest = [c for c in clauses if c not in talk]
         if not rest:
@@ -589,22 +835,23 @@ def retrieval_query(core):
 
 
 def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
-                     lang="fr"):
+                     lang="fr", register=None):
     if lang == "en":
         identity, tone, lang_rule = _IDENTITY_LINE_EN, _TONE_EN, _LANG_ONLY_EN
     else:
         identity = ("\n\nTu ne t'attribues ni prénom ni nom propre : tu es simplement "
                     "l'assistant officiel de SoWhen?.")
-        tone, lang_rule = _TONE, ""
+        tone, lang_rule = _TONE, _REGISTER_RULE.get(register, "")
     system = config.system_prompt() + identity + tone + lang_rule
     messages = [{"role": "system", "content": system}]
-    messages += list(history or [])
+    messages += _short_history(history)
     messages.append({"role": "user", "content": question})
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.15}
     with _LLM_LOCK:
         data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
-    return data["choices"][0]["message"]["content"].strip(), data
+    answer = data["choices"][0]["message"]["content"].strip()
+    return _trim_unfinished(answer, data), data
 
 
 _FOLLOWUP = re.compile(
@@ -647,8 +894,16 @@ _WORD_SYNONYMS = [(re.compile(p, re.IGNORECASE), r) for p, r in (
 # du corpus, la seule formulation qui remonte la bonne fiche au-dessus du seuil.
 # (motif sur le texte normalisé, question canonique)
 _INTENTS = [(re.compile(p), q) for p, q in (
-    (r"\b(prix|tarifs?)\b|\bcombien (vous |tu )?(prenez|prends|facturez|demandez|coute)",
+    (r"\b(prix|tarifs?|budgets?)\b|\bcombien (vous |tu )?(prenez|prends|facturez|demandez|coute)"
+     r"|\b(c est|ca coute|ca fait|ca revient a|cela coute|coute) combien\b",
      "Quels sont les prix et combien coûte un projet avec SoWhen ?"),
+    (r"\bspecialites?\b|\bspecialises? (dans|en) quoi\b|\b(faites|fais) quoi\b"
+     r"|\b(votre|ton|vos|tes) (domaines?|activites?|expertises?|coeur de metier)\b",
+     "Quels sont les domaines d'expertise de SoWhen ?"),
+    (r"\b(moteurs?|game engine)\b", "Quel moteur 3D utilise SoWhen ?"),
+    (r"\b(quoi comme|quels?|quelles?) (technos?|technologies|logiciels?|outils?)\b"
+     r"|\b(technos?|logiciels?|outils?) utilis\w*\b",
+     "Quelles technologies utilise SoWhen ?"),
     (r"\bquoi comme (metier|boulot|job|taf|travail)\b|\b(faites|fais) quoi dans la vie\b"
      r"|\b(votre|ton|vos|tes) (metiers?|boulot|job|taf)\b",
      "Quels sont les métiers de SoWhen ?"),
@@ -670,6 +925,8 @@ _WORKED_FOR = re.compile(
 _INTENT_FILLER = set("""
 faites fais fait quoi comme etes ouvert vous comment combien est sont quels quelles
 quel quelle avez prenez coute coutent svp stp alors donc dites elle ils elles
+utilisez utilises utilise peu pres environ gros moyenne exactement precisement
+approximativement vie
 """.split())
 
 
@@ -693,10 +950,11 @@ def canonical_terms(query):
     worked = _WORKED_FOR.search(norm)
     if worked:
         return f"Qu'a réalisé SoWhen pour {worked.group(1).capitalize()} ?"
-    if _ADDRESSES_SOWHEN.search(norm):
-        rewritten = _intent_rewrite(query, norm)
-        if rewritten:
-            return rewritten
+    # Une question qui n'est QUE l'intention (« ça coûte combien à peu près ? »)
+    # vise SoWhen? même sans « vous » : c'est le seul sujet de l'assistant.
+    rewritten = _intent_rewrite(query, norm)
+    if rewritten:
+        return rewritten
     # « vos produits pour Valeo », « le patron de Renault » : il s'agit d'un client.
     if _CLIENT_CONTEXT.search(query.replace("SoWhen", "sowhen")):
         return query
@@ -734,6 +992,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     """Répond. Renvoie le texte, ou {"answer", "sources"} si collect=True."""
     print("\n" + "=" * 78)
     print("QUESTION :", q)
+    full_history = history or []
     history = trim_history(history)
 
     def _result(text, sources=None):
@@ -758,6 +1017,8 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         q_work = translate(q, "French", max_tokens=200) or q
         print("(question traduite :", q_work + ")")
 
+    # Registre de la personne, sur sa question d'origine (le japonais n'en a pas).
+    register = _register(q, full_history) if lang == "fr" else None
     conversational, query = classify(q_work)
     if not conversational and lang != "ja":
         query = canonical_terms(query)
@@ -766,11 +1027,15 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
             print("(relance : requête enrichie :", contextual + ")")
             query = contextual
     if conversational:
-        answer, data = ask_conversation(q_work, history=gen_history, lang=lang)
+        answer, data = ask_conversation(q_work, history=gen_history, lang=lang,
+                                        register=register)
         # L'adapter ajoute aussi « Sources : » aux réponses de politesse. Sans
         # extraits, seuls les chiffres de l'invite système sont autorisés.
         answer, fixed = _guard_figures(_strip_meta(answer), config.system_prompt(), lang,
                                        smalltalk=True)
+        if not fixed:
+            answer, fixed = _guard_names(answer, config.system_prompt(), docs, q_work,
+                                         lang, register, smalltalk=True)
         if not fixed:
             answer = ensure_language(answer, lang)
         usage = data.get("usage", {})
@@ -860,8 +1125,26 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
 
     answer, data = ask(rag_query, hits, max_tokens=args.max_tokens,
                        temperature=args.temperature, history=gen_history,
-                       cautious=cautious, entity=entity, lang=lang)
+                       cautious=cautious, entity=entity, lang=lang, register=register)
     answer = _strip_meta(answer)
+    previous = [m["content"] for m in gen_history or [] if m.get("role") == "assistant"]
+    if previous and _repeats(answer, previous):
+        # Même réponse qu'un tour précédent : on retire les extraits qui l'ont
+        # fournie et on régénère sans historique (sinon il est recopié).
+        fresh = [h for h in hits if not _copied_from(h, previous)]
+        print(f"(réponse déjà donnée : régénération avec {len(fresh)} extrait(s) non utilisés)")
+        retry = None
+        if fresh:
+            retry, data = ask(rag_query, fresh, max_tokens=args.max_tokens,
+                              temperature=args.temperature, history=None,
+                              cautious=cautious, entity=entity, lang=lang,
+                              register=register)
+            retry = _strip_meta(retry)
+        if retry and not _repeats(retry, previous):
+            answer, hits = retry, fresh
+        else:
+            answer = (_ALREADY_SAID_EN if lang == "en"
+                      else _ALREADY_SAID_TU if register == "tu" else _ALREADY_SAID)
     if entity:
         # Le modèle ne doit attribuer que des rôles réellement présents dans les
         # extraits (ou l'invite système).
@@ -880,6 +1163,13 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
         # (« votre CA est de 5 M€ ? ») ne doit pas être confirmé.
         facts = " ".join(h["text"] for h in hits) + " " + config.system_prompt()
         answer, fixed = _guard_figures(answer, facts, lang)
+    if not fixed:
+        # Noms : extraits, invite système, et réponses précédentes de cette API
+        # (signées, donc déjà passées par ce contrôle) pour suivre le fil.
+        said = " ".join(m["content"] for m in gen_history or []
+                        if m.get("role") == "assistant")
+        answer, fixed = _guard_names(answer, facts + " " + said, docs, q_work, lang,
+                                     register)
     if not fixed:
         answer = ensure_language(answer, lang)
     usage = data.get("usage", {})
