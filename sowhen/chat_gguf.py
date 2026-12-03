@@ -131,9 +131,26 @@ _CITED_RAW = re.compile(_CITED.pattern, re.IGNORECASE)
 _ROLE_QUERY = re.compile(
     r"\b(ceo|pdg|fondateur|fondatrice|directeur|directrice|president|patron|"
     r"createur|createurs|founder|director|manager|owner|chief|boss|"
-    r"cto|cfo|chairman)\b")
+    r"cto|cfo|chairman|dirigeante?s?)\b")
+# Le rôle peut aussi être demandé par un verbe (« Disney est dirigé par qui ? »,
+# « qui dirige Renault ? »). « Créé par » et « géré par » n'en font pas partie :
+# « l'expérience Pringles a été créée par qui ? » porte sur un projet de SoWhen?.
+# « Fondé en » (une date) non plus.
+_ROLE_VERB = re.compile(
+    r"\b(?:dirigee?s?|cofondee?s?|fondee?s?|possedee?s?|detenue?s?)\s+par\b"
+    r"|\bqui\s+(?:dirige|dirigeait|possede|detient|a\s+(?:co)?fonde|a\s+dirige)\b"
+    r"|\ba\s+la\s+tete\s+d"
+    r"|\b(?:run|founded|owned|led|managed)\s+by\b"
+    r"|\bwho\s+(?:runs|founded|owns|leads|manages|heads)\b")
+
+
+def _asks_role(norm):
+    return bool(_ROLE_QUERY.search(norm) or _ROLE_VERB.search(norm))
+
+
 _ROLE_WORDS = re.compile(
     r"\b(cofondateur|cofondatrice|fondateur|fondatrice|ceo|pdg|president|"
+    r"dirigeante?s?|dirigee?|"
     r"directeur|directrice|patron|createur|createurs|leader|leaders|responsable|"
     r"realisateur|realisatrice|artiste|peintre|acteur|actrice|comedien|"
     r"journaliste|founder|director|manager|owner|artist|painter|actor|"
@@ -265,7 +282,7 @@ _SOURCE_ECHO = re.compile(
 # restes de la liste (« Sources : , », « Sources : qa_12_part_0, qa_7_part_1 »).
 _SOURCES_TAIL = re.compile(
     r"\s*(?:[-–•*]\s*)?\**(?:sources?|références?|references?)\**\s*:"
-    r"(?:[\s,;.|()*–-]|\bet\b|\band\b|\b[a-z]+_[a-z0-9_]+\b"
+    r"(?:[\s,;.|()*&–-]|\bet\b|\band\b|\b[a-z]+_[a-z0-9_]+\b"
     r"|\b(?:similarit[ée]|score)\s*[=:]\s*[\d.]+)*$",
     re.IGNORECASE)
 
@@ -769,7 +786,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
     if _WHO.search(norm_query):
         if _TEAM.search(norm_query):
             pass
-        elif _ROLE_QUERY.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
+        elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
             print("RÉPONSE :", unconfirmed)
             print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
             return _result(unconfirmed)
@@ -779,7 +796,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False):
             print("RÉPONSE :", unknown)
             print("(identité hors équipe SoWhen? — réponse non générée)")
             return _result(unknown)
-    elif _ROLE_QUERY.search(norm_query) and not _SOWHEN_MARK.search(norm_query):
+    elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
         print("RÉPONSE :", unconfirmed)
         print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
         return _result(unconfirmed)
