@@ -1,0 +1,2 @@
+{"task_id": "XJ0222#t0", "issue": "language", "explain": "タレント（talents）はテレビ等の芸能人を指し、スタッフの意味として不自然な直訳です。", "fix": "こんにちは！SoWhen?のチームは、10人のメンバーで構成されています。昼休みには、ベビーフットをしたり、Beat Saberで対戦したりして過ごしています。", "used_sources": [2, 5], "answerable": "full"}
+{"task_id": "XJ0281#t0", "issue": "language", "explain": "スペクタクルは spectacle の不自然なカタカナ直訳で、舞台作品の意味が伝わりません。", "fix": "Louis Cacciuttoloは、舞台作品FLAMEでSoWhen?のパートナーとなったVRrOOmを代表する人物です。ライブパフォーマンスの世界の出身で、没入型の技術に魅力を感じています。SoWhen?のAlexandra de Tournemireが、企画の成り立ちについて彼と話しました。", "used_sources": [1, 3], "answerable": "full"}

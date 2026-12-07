@@ -5,7 +5,7 @@ services:
       - --model
       - /models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
       - --lora
-      - /models/sowhen-lora-adapter-v5.gguf
+      - /models/${LORA_FILE:-sowhen-lora-adapter-v5.gguf}
       - --host
       - 0.0.0.0
       - --port
@@ -40,6 +40,8 @@ services:
       # Clé de signature de l'historique (optionnelle : aléatoire à chaque
       # démarrage sinon, et les conversations en cours perdent leur contexte).
       HISTORY_SECRET: ${HISTORY_SECRET:-}
+      # 1 = japonais généré directement (adaptateur v6), 0 = via traduction.
+      SOWHEN_JA_DIRECT: ${SOWHEN_JA_DIRECT:-0}
     depends_on:
       - llama
     expose:

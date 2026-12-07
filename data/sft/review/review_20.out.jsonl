@@ -1,0 +1,2 @@
+{"task_id": "XJ0149#t1", "issue": "language", "explain": "「読み取りレベル」は « niveaux de lecture » の直訳で不自然な日本語になっている。", "fix": "来場者は、ショールームに置かれたタッチスクリーンからインタラクティブなアプリケーションを利用できます。アプリケーションでは、製品が詳しさの異なる複数の段階に分けて紹介されています。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0164#t0", "issue": "grounding", "explain": "« animateur » は進行役・司会のことで、「アニメーター」（アニメ制作者）と訳すと役割が変わってしまう。", "fix": "Hawkeyeの体験では、隠しリモコンを持った進行役のスタッフがバーチャルの矢を発射していました。同じスタッフが、窓ガラスの爆発、time freeze、写真撮影も操作していました。", "used_sources": [1], "answerable": "full"}

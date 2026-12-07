@@ -1,0 +1,63 @@
+{
+  "fingerprint": "7f7a51687e5eb009",
+  "examples": 1835,
+  "train": {
+    "en/*": 220,
+    "fr/absent": 62,
+    "fr/cautious": 93,
+    "fr/conversation": 32,
+    "fr/entity": 60,
+    "fr/exact": 79,
+    "fr/grounded": 546,
+    "fr/history": 233,
+    "fr/sector": 72,
+    "ja/*": 230
+  },
+  "eval": {
+    "en/*": 28,
+    "fr/absent": 9,
+    "fr/cautious": 13,
+    "fr/conversation": 3,
+    "fr/entity": 6,
+    "fr/exact": 11,
+    "fr/grounded": 69,
+    "fr/history": 30,
+    "fr/sector": 10,
+    "ja/*": 29
+  },
+  "train_total": 1627,
+  "eval_total": 208,
+  "families": {
+    "train": 975,
+    "eval": 139
+  },
+  "tokens": {
+    "max": 2651,
+    "median": 1342,
+    "histogram": {
+      "<= 1024": 413,
+      "<= 1536": 1287,
+      "<= 2048": 1797,
+      "<= 2560": 1834,
+      "<= 3072": 1835
+    }
+  },
+  "variant_2048": {
+    "shortened": 38,
+    "dropped": 0,
+    "dropped_ids": []
+  },
+  "register_tu_share_fr": 0.128,
+  "answerable": {
+    "full": 1485,
+    "partial": 82,
+    "none": 268
+  },
+  "files": {
+    "train": "34d9b8a5468c",
+    "eval": "dc925e5ae86c",
+    "train.2048": "bfe7c1b1e2e4",
+    "eval.2048": "76c089148a87",
+    "eval_questions": "919df1a12a28"
+  }
+}

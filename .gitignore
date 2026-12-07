@@ -23,3 +23,9 @@ sowhen-rag/*.npz.bak
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# Jeu SFT v6 : anciens fichiers recopiés, lots de travail, sorties d'entraînement
+data/raw/
+data/sft/tasks/
+runs/
+sowhen-train-out/

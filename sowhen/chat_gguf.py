@@ -61,14 +61,26 @@ _IDENTITY = [re.compile(p) for p in (
     r"\bwho (are|r) (you|u)\b|\bwhat are you\b|\byour name\b",
     r"\bintroduce yourself\b|\bwhat do you do\b|\bwhat can you do\b",
     r"\bhow do you work\b|\bwhat s your (role|job)\b",
+    r"\bhow are (you|u)( doing)?\b|\bhow s it going\b",
 )]
 # Identité japonaise : motifs sur le texte brut (la normalisation retire le CJK).
 _IDENTITY_JA = [re.compile(p) for p in (
     r"あなたは誰", r"あなたはだれ", r"君は誰", r"お前は誰",
     r"あなたの名前", r"自己紹介",
 )]
-_COURTESY = re.compile(r"\b(merci|thanks|au revoir|bye|a plus|bonne journee)\b")
-_COURTESY_JA = re.compile(r"ありがとう|さようなら|またね|おやすみ")
+_COURTESY = re.compile(
+    r"\b(merci|thanks|thank you|thx|au revoir|bye|a plus|a plus tard|a bientot"
+    r"|a la prochaine|bonne (journee|soiree|nuit|semaine|continuation|fin de journee)"
+    r"|bon (week end|apres midi|courage)|enchantee?|ravie? de (vous|te) (rencontrer|parler)"
+    r"|je (reviendrai|reviens) vers (vous|toi)|je (vais|dois) (y )?reflechir"
+    r"|have a (nice|good|great) (day|evening|weekend|one)|see (you|u)( soon| later)?"
+    r"|good (morning|afternoon|evening|night)|nice to meet (you|u)|take care|cheers"
+    # « ça marche » en tête acquiesce ; « comment ça marche » est une question.
+    r"|^\s*ca marche(?! (comment|sur|avec|pour|en|si))"
+    r")\b")
+_COURTESY_JA = re.compile(
+    r"ありがとう(?:ございます|ございました)?|さようなら|またね|おやすみ(?:なさい)?"
+    r"|よろしくお願いします|どうぞよろしく|失礼します|では、?また")
 _GREETING_PREFIX = re.compile(
     r"^\s*(bonjour|salut|bonsoir|hello|hey|coucou|hi|yo|slt)\b[\s,.:;!?-]*",
     re.IGNORECASE)
@@ -402,7 +414,31 @@ def drop_unverified_figures(answer, facts, min_letters=40):
     Renvoie (texte restant, nombres retirés). Une phrase sans chiffre ou dont
     tous les chiffres figurent dans les extraits est gardée telle quelle.
     """
-    return _drop_sentences(answer, lambda s: unverified_numbers(s, facts), min_letters)
+    months = _named_months(facts)
+    return _drop_sentences(
+        answer, lambda s: unverified_numbers(_mask_months(s, months), facts), min_letters)
+
+
+# Mois écrits en lettres dans les extraits (« 21 novembre ») : le japonais les
+# écrit en chiffres (11月21日), le « 11 » n'a donc pas à figurer dans l'extrait.
+_MONTH_NAMES = [
+    ("janvier", "january"), ("fevrier", "february"), ("mars", "march"),
+    ("avril", "april"), ("mai", "may"), ("juin", "june"), ("juillet", "july"),
+    ("aout", "august"), ("septembre", "september"), ("octobre", "october"),
+    ("novembre", "november"), ("decembre", "december")]
+_MONTH_NUMBER = re.compile(r"(?<![\d.,])(\d{1,2})\s*月")
+
+
+def _named_months(facts):
+    """Numéros des mois écrits en toutes lettres (français ou anglais) dans `facts`."""
+    words = set(_normalize(facts).split())
+    return {i for i, names in enumerate(_MONTH_NAMES, 1) if words & set(names)}
+
+
+def _mask_months(sentence, months):
+    """Retire le numéro des « N月 » dont le mois figure en lettres dans les faits."""
+    return _MONTH_NUMBER.sub(
+        lambda m: "月" if int(m.group(1)) in months else m.group(0), sentence)
 
 
 def _drop_sentences(answer, find_bad, min_letters=40):
@@ -462,6 +498,19 @@ _URLISH = re.compile(r"\S+\.(?:fr|com|net|org|io|be|ch|eu)\S*|https?://\S+|[@#]\
 _NEGATION = re.compile(r"\b(pas|aucun|aucune|ni|jamais|rien|non|no|not|none|never)\b|\bn\s")
 _NAME_ALLOW = set("""
 sowhen france paris europe montreuil xr vr ar ia ai 3d ht ttc rgpd ui ux
+""".split())
+# L'anglais met une majuscule aux mois, jours, nationalités et langues, et aux
+# fonctions dans un titre (« Creative Director ») : ce ne sont pas des noms.
+_NAME_ALLOW |= {n for _, n in _MONTH_NAMES} | set("""
+monday tuesday wednesday thursday friday saturday sunday
+french english american british german italian spanish portuguese dutch belgian
+swiss european japanese chinese korean indian arab arabic emirati saudi african
+asian russian canadian mexican brazilian australian moroccan tunisian algerian
+lebanese parisian mandarin
+director directors actress actresses actor actors producer producers founder
+cofounder president manager artist artists designer designers developer developers
+engineer engineers chairman chief officer head lead composer musician singer
+creative artistic art executive managing technical associate senior
 """.split())
 _VOCAB = {}
 _UNVERIFIED_NAME = (
@@ -771,6 +820,13 @@ ok okay oki accord dac bon bah ben bref super parfait top cool genial geniale
 trop tant pis clair claire note compris entendu vois ouais oui yes yep nickel
 impeccable excellent excellente interessant interessante waouh wow ouah ouf
 ah oh hmm euh ahh noted great perfect awesome sure alright fine bien
+sympa mal pas nice
+""".split())
+# Compléments d'une formule de politesse (« merci pour les infos », « thank
+# you so much », « see you soon ») : pour reconnaître le small talk seulement.
+_COURTESY_FILLER = set("""
+infos info informations precisions explications retour retours echange aide
+much soon later day evening morning afternoon night meet
 """.split())
 _ACK_PREFIX = re.compile(
     r"^\s*(?:(?:ok(?:ay|i)?|d\s*'?\s*accord|dac|bon|bah|ben|bref|super|parfait|cool"
@@ -791,7 +847,7 @@ def _is_ack(clause):
     words = _normalize(clause).split()
     if not words or not any(w in _ACK_WORDS for w in words):
         return False
-    return not (_content_terms(clause) - _ACK_WORDS - _SMALLTALK_FILLER)
+    return not (_content_terms(clause) - _ACK_WORDS - _SMALLTALK_FILLER - _COURTESY_FILLER)
 
 
 def _is_smalltalk(clause):
@@ -811,7 +867,7 @@ def _is_smalltalk(clause):
             raw = p.sub("", raw)
     if not hit:
         return False
-    rest = _content_terms(norm) - _SMALLTALK_FILLER - _ACK_WORDS
+    rest = _content_terms(norm) - _SMALLTALK_FILLER - _ACK_WORDS - _COURTESY_FILLER
     return not rest and len(_JA_CHARS.findall(raw)) <= 3
 
 
@@ -856,15 +912,55 @@ _EN_WORDS = re.compile(
 
 
 _JA_CHARS = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+# Mots fran\u00e7ais d'une r\u00e9ponse cens\u00e9e \u00eatre anglaise. En minuscules seulement :
+# \u00ab CES \u00bb, \u00ab Le Mans \u00bb, \u00ab La Prairie \u00bb sont des noms, pas du fran\u00e7ais.
 _FRENCH_WORDS = re.compile(
     r"\b(le|la|les|des|du|une|un|et|est|pour|dans|avec|sur|aux|au|ce|cette|"
-    r"ces|qui|que|pas|plus|son|ses|leur|leurs)\b", re.IGNORECASE)
+    r"ces|qui|que|pas|plus|son|ses|leur|leurs)\b")
+# Nom propre ou titre : mots \u00e0 majuscule, li\u00e9s par des petits mots (\u00ab Gare du
+# Nord \u00bb, \u00ab The Wall of Shadows \u00bb, \u00ab Welcome to The Other Side \u00bb).
+_TITLE_SPAN = re.compile(
+    r"(?<![\w\u2019'-])[A-Z\u00c0-\u00dd][\w&\u2019'-]*"
+    r"(?:(?:\s+(?:de|du|des|la|le|les|d\u2019|d'|l\u2019|l'|of|the|to|and|in|on|for|a|an|&))*"
+    r"\s+[A-Z\u00c0-\u00dd0-9][\w&\u2019'-]*)*")
+_QUOTED = re.compile(r"\u00ab[^\u00bb]*\u00bb|\u201c[^\u201d]*\u201d|\"[^\"]*\"")
+# Mots-outils propres \u00e0 chaque langue (ni \u00ab a \u00bb, \u00ab on \u00bb, \u00ab me \u00bb ni \u00ab but \u00bb,
+# communs aux deux).
+_EN_MARKERS = set("""
+the what who which where when why how is are was were do does did can could would
+should you your tell please introduce hello hi hey thanks thank goodbye bye explain
+show give about with have has had any some my our of to for and from this that these
+those it its there their they we i am will been much many also just not yes good nice
+great morning day see let know want need looking working worked
+""".split())
+_FR_MARKERS = set("""
+le la les des du une un et est pour dans avec sur aux au ce cette ces qui que pas
+plus son ses leur leurs vous tu je nous quel quelle quels quelles quoi comment
+pourquoi combien ou c qu j avez etes faites votre vos ton ta tes mon ma mes il elle
+ils elles moi toi peux pouvez merci bonjour salut bonsoir sont
+""".split())
+
+
+def _without_titles(text):
+    """Texte sans les titres entre guillemets ni les noms propres \u00e0 majuscule pris
+    en milieu de phrase (\u00ab C'est quoi The Wall of Shadows ? \u00bb -> \u00ab C'est quoi ? \u00bb)."""
+    text = _QUOTED.sub(" ", text)
+    return _TITLE_SPAN.sub(
+        lambda m: m.group(0) if _SENTENCE_START.search(text[:m.start()]) else " ", text)
+
+
+def _looks_french(answer):
+    """Une r\u00e9ponse anglaise contient-elle du fran\u00e7ais (hors noms propres) ?"""
+    return bool(_FRENCH_WORDS.search(_without_titles(answer)))
 
 
 def _language(text):
     if _JA_CHARS.search(text):
         return "ja"
-    return "en" if _EN_WORDS.search(_normalize(text)) else "fr"
+    words = _normalize(_without_titles(text)).replace("?", " ").split()
+    en = sum(w in _EN_MARKERS for w in words)
+    fr = sum(w in _FR_MARKERS for w in words)
+    return "en" if en and en >= fr else "fr"
 
 
 # Une génération à la fois : la traduction coupe l'adaptateur LoRA, aucune autre
@@ -881,6 +977,13 @@ _TRANSLATE_EXAMPLES = {
         [("東京はどこですか？", "Où se trouve Tokyo ?"),
          ("ディズニーとは何ですか？", "Qu'est-ce que Disney ?"),
          ("アルストムについて教えてください。", "Parlez-moi d'Alstom.")]),
+    # Question anglaise : traduite seulement pour reconnaître secteur et fiche exacte.
+    "French from English": (
+        "Translate English questions to French. Keep company, person and product "
+        "names exactly as written. Output only the question.",
+        [("What did you do for the automotive sector?",
+          "Qu'avez-vous réalisé pour le secteur automobile ?"),
+         ("Where is SoWhen? located?", "Où est situé SoWhen? ?")]),
     "English": (
         "Translate French text to English. Keep names unchanged. "
         "Output only the translation.",
@@ -921,8 +1024,11 @@ _SOWHEN_JA = re.compile(r"ソ[ーウェンワ]{1,4}\??")
 def translate(text, target, max_tokens=900):
     """Traduction à température 0, LoRA neutralisé (sinon il répond) ; noms,
     chiffres et produits inchangés."""
+    key = target
+    if target == "French" and not _JA_CHARS.search(text):
+        key = "French from English"
     system, examples = _TRANSLATE_EXAMPLES.get(
-        target, (f"Translate text to {target}. Output only the translation.", []))
+        key, (f"Translate text to {target}. Output only the translation.", []))
     messages = [{"role": "system", "content": system}]
     for src, out in examples:
         messages += [{"role": "user", "content": f"<text>{src}</text>"},
@@ -943,11 +1049,22 @@ def translate(text, target, max_tokens=900):
     return out
 
 
+_JA_CHARS = re.compile(r"[぀-ヿ一-鿿]")
+
+
+def is_japanese(text):
+    """Vrai si au moins 30 % des caractères (hors espaces) sont kana ou kanji."""
+    compact = re.sub(r"\s", "", text)
+    return bool(compact) and len(_JA_CHARS.findall(compact)) >= 0.3 * len(compact)
+
+
 def ensure_language(answer, lang):
     """Le LoRA v5 répond souvent en français malgré la consigne : on traduit."""
     if lang == "ja":
+        if config.JA_DIRECT and is_japanese(answer):
+            return answer
         return translate(answer, "Japanese")
-    if lang == "en" and _FRENCH_WORDS.search(answer):
+    if lang == "en" and _looks_french(answer):
         return translate(answer, "English")
     return answer
 
@@ -1031,6 +1148,7 @@ _WORD_SYNONYMS = [(re.compile(p, re.IGNORECASE), r) for p, r in (
     (r"\b(?:boulot|job|taf)s?\b", "métier"),
     (r"\bboss(?:é|e|ez|es|ent|er|ons)?\b(?=\s+(?:avec|pour|chez|sur)\b)", "travaillé"),
 )]
+_LOCATION_QUESTION = "Où est situé SoWhen ?"
 # Questions courtes qui ne sont QUE cette intention : remplacées par la question
 # du corpus, la seule formulation qui remonte la bonne fiche au-dessus du seuil.
 # (motif sur le texte normalisé, question canonique)
@@ -1049,8 +1167,9 @@ _INTENTS = [(re.compile(p), q) for p, q in (
      r"|\b(votre|ton|vos|tes) (metiers?|boulot|job|taf)\b",
      "Quels sont les métiers de SoWhen ?"),
     (r"\b(etes|es) (vous |tu )?(ou|situes?|bases?|installes?|localises?)\b"
-     r"|\bou (etes|es) (vous|tu)\b|\b(votre|ton|vos) (adresse|locaux|bureaux)\b",
-     "Où est situé SoWhen ?"),
+     r"|\bou (etes|es) (vous|tu)\b|\b(votre|ton|vos) (adresse|locaux|bureaux)\b"
+     r"|\b(avez|as) (vous |tu )?des (locaux|bureaux)\b",
+     _LOCATION_QUESTION),
     (r"\b(recrut\w*|embauch\w*|postuler|candidatures?|stages?|stagiaires?|alternances?"
      r"|emplois?|hiring)\b",
      "Comment postuler ou faire un stage chez SoWhen ?"),
@@ -1082,6 +1201,23 @@ def _intent_rewrite(query, norm):
     return None
 
 
+# La personne se présente avant sa question (« je suis dans une école de com,
+# vous prenez des stagiaires ? ») : le contexte ne fait pas partie de l'intention.
+_PERSONAL_CONTEXT = re.compile(
+    r"^\s*(je suis|j etudie|je fais|je travaille|je bosse|on est|nous sommes"
+    r"|i m|i am|we re|we are|i study|i work)\b")
+
+
+def _intent_after_context(query):
+    """Intention seule après une phrase où la personne se présente, sinon None."""
+    parts = [p for p in re.split(r"[,.;:!]\s*", query) if p.strip()]
+    context = [p for p in parts if _PERSONAL_CONTEXT.match(_normalize(p))]
+    if not context or len(context) == len(parts):
+        return None
+    rest = " ".join(p for p in parts if p not in context)
+    return _intent_rewrite(rest, _normalize(rest))
+
+
 def canonical_terms(query):
     # « offres » seul ne fait pas remonter la fiche services (0,55) ; « services
     # et offres » oui (0,66-0,74) et apporte le terme commun exigé par le garde-fou.
@@ -1093,7 +1229,7 @@ def canonical_terms(query):
         return f"Qu'a réalisé SoWhen pour {worked.group(1).capitalize()} ?"
     # Une question qui n'est QUE l'intention (« ça coûte combien à peu près ? »)
     # vise SoWhen? même sans « vous » : c'est le seul sujet de l'assistant.
-    rewritten = _intent_rewrite(query, norm)
+    rewritten = _intent_rewrite(query, norm) or _intent_after_context(query)
     if rewritten:
         return rewritten
     # « vos produits pour Valeo », « le patron de Renault » : il s'agit d'un client.
@@ -1115,8 +1251,8 @@ def contextualize_query(query, history):
     choix ? ») n'ont pas de sujet : le retrieval les rejette. On leur rattache
     la dernière question de l'utilisateur, sauf si elles nomment déjà SoWhen?
     ou portent assez de termes propres."""
-    previous = next((m["content"] for m in reversed(history or [])
-                     if m.get("role") == "user"), "")
+    asked = [m["content"] for m in reversed(history or []) if m.get("role") == "user"]
+    previous = asked[0] if asked else ""
     if not previous:
         return query
     norm = _normalize(query)
@@ -1126,7 +1262,60 @@ def contextualize_query(query, history):
         return query
     if len(_content_terms(query)) >= 3 and not _FOLLOWUP.search(norm):
         return query
-    return f"{previous.strip()[:300]} {query}"
+    swapped = _swap_subject(query, asked)
+    if swapped:
+        return swapped
+    contextual = f"{previous.strip()[:300]} {query}"
+    # « vous avez des bureaux ? » puis « et c'est où ? » : c'est l'adresse du studio.
+    located = _intent_rewrite(contextual, _normalize(contextual))
+    if located == _LOCATION_QUESTION:
+        return located
+    return contextual
+
+
+# Relance qui ne fait que changer de nom (« Et pour Alstom ? », « et chez
+# Valeo ? », « What about Airbus? ») : accolée à la question précédente, elle
+# mêlait les deux clients et tombait sous le seuil. On reprend la question
+# précédente avec le nouveau nom.
+_SWAP_FOLLOWUP = re.compile(
+    r"^\s*(?:et|mais|and|what about|how about)\s+"
+    r"(?:(?:pour|chez|avec|sur|dans|de|du|for|with|at|about)\s+)?(?:l\s*[’']\s*)?"
+    r"(?P<name>[^\s?!.,]+(?:\s+[^\s?!.,]+){0,2})\s*[?!.]*\s*$", re.IGNORECASE)
+_NAME_TOKEN = re.compile(r"(?<![\w’'-])[A-ZÀ-Ý][\w&’'-]*(?:\s+[A-ZÀ-Ý][\w&’'-]*)*")
+
+
+def _names_in(text):
+    """Noms (mots à majuscule hors début de phrase, ou entités du corpus) de `text`."""
+    names = [m for m in _NAME_TOKEN.finditer(text)
+             if not _SENTENCE_START.search(text[:m.start()])
+             and _normalize(m.group(0)).split()[0] not in _NAME_ALLOW]
+    for m in _CITED_RAW.finditer(text):
+        if not any(n.start() <= m.start() < n.end() for n in names):
+            names.append(m)
+    return sorted(names, key=lambda m: m.start())
+
+
+def _swap_subject(query, asked):
+    """« Et pour Alstom ? » après « Qu'avez-vous réalisé pour Michelin ? » ->
+    « Qu'avez-vous réalisé pour Alstom ? ». None si la relance n'est pas un nom
+    seul ou si aucune question précédente ne nomme quelqu'un."""
+    m = _SWAP_FOLLOWUP.match(query)
+    if not m:
+        return None
+    name = m.group("name").strip()
+    if not (name[:1].isupper() or _CITED.search(_normalize(name))):
+        return None         # « et pour les tarifs ? » : pas un nom
+    for previous in asked:
+        if _SWAP_FOLLOWUP.match(previous):
+            continue        # relance elle-même : on remonte à la vraie question
+        names = _names_in(previous)
+        if not names:
+            return None
+        last = names[-1]
+        if _normalize(last.group(0)) == _normalize(name):
+            return None
+        return previous[:last.start()] + name + previous[last.end():]
+    return None
 
 
 # Questions par secteur (« vous avez déjà travaillé dans l'automobile ? ») :
@@ -1139,14 +1328,16 @@ _SECTORS = [(re.compile(p), clients) for p, clients in (
      r"|\b(constructeurs?|secteur|salons?|monde|industrie|marques?) (de l )?auto\b"
      r"|\bdans l auto\b|\bcar ?makers?\b",
      ["Michelin", "Valeo", "Flexis"]),
-    (r"\bferroviaires?\b|\btrains?\b|\brail\b|\btransports?\b|\blogistique\b",
+    (r"\bferroviaires?\b|\btrains?\b|\brail\b|\brailways?\b|\btransports?\b|\blogistique\b",
      ["Alstom", "Flexis"]),
-    (r"\baeronautiques?\b|\baviation\b|\baerospatial\w*\b|\baerien\w*\b|\bavions?\b",
+    (r"\bmobilites?\b|\bmobility\b",
+     ["Alstom", "Flexis", "Valeo", "Michelin"]),
+    (r"\baeronautiques?\b|\baviation\b|\baerospatial\w*\b|\baerospace\b|\baerien\w*\b|\bavions?\b",
      ["Airbus"]),
     (r"\benergie\w*\b|\benergetiques?\b|\belectricite\b|\bnucleaire\b|\benergy\b",
      ["EDF", "Enedis"]),
     (r"\bluxe\b|\bluxury\b|\b(la|de la|dans la|marques? de) mode\b|\bfashion\b"
-     r"|\bcosmetiques?\b|\bparfums?\b|\bbeaute\b",
+     r"|\bcosmetiques?\b|\bparfums?\b|\bbeaute\b|\bcosmetics?\b|\bbeauty\b",
      ["LVMH"]),
     (r"\bagroalimentaires?\b|\balimentaires?\b|\bgrande consommation\b|\bsnacks?\b|\bfood\b",
      ["Pringles"]),
@@ -1154,9 +1345,9 @@ _SECTORS = [(re.compile(p), clients) for p, clients in (
      ["HP"]),
     (r"\bdivertissement\b|\bentertainment\b|\bcinema\b|\baudiovisuel\b|\bstreaming\b",
      ["Disney"]),
-    (r"\beducation\b|\benseignement\b|\becoles?\b|\buniversites?\b|\bcampus\b",
+    (r"\beducation\b|\benseignement\b|\becoles?\b|\buniversites?\b|\bcampus\b|\bschools?\b|\buniversit(y|ies)\b",
      ["Ynov"]),
-    (r"\bindustri(e|el|elle|els|elles)\b",
+    (r"\bindustri(e|el|elle|els|elles)\b|\bindustr(y|ies|ial)\b",
      ["Alstom", "Valeo", "Michelin", "Airbus", "EDF"]),
 )]
 
@@ -1168,12 +1359,37 @@ _ABOUT_WORK = re.compile(
     r"|experiences?|travaill\w*|secteurs?|references?|exemples?|cas clients?)\b")
 
 
+# La personne qui parle d'elle (« je suis dans une école de com », « mon
+# école », « I'm at a university ») ne demande pas les projets du secteur.
+_SELF_DESCRIPTION = re.compile(
+    r"\b(?:je suis|j etudie|je fais|j ai fait|mon|ma|notre|i m|i am|i study|my|our)\b"
+    r"[^?.,;]{0,30}?\b(?:ecoles?|universites?|campus|universit(?:y|ies)|schools?)\b")
+
+
+_SECTOR_CLIENTS = {_normalize(n) for _, names in _SECTORS for n in names}
+
+
+def _sector_text(text):
+    """Texte où chercher un secteur : sans les titres cités ni les noms propres
+    (« le film New Energy for Czechia » n'est pas une question sur l'énergie),
+    sauf ceux qui nomment un client d'un secteur (« Ynov Campus »)."""
+    text = _QUOTED.sub(lambda m: m.group(0) if _names_client(m.group(0)) else " ", text)
+    return _TITLE_SPAN.sub(
+        lambda m: m.group(0) if (_SENTENCE_START.search(text[:m.start()])
+                                 or _names_client(m.group(0))) else " ", text)
+
+
+def _names_client(span):
+    return bool(set(_normalize(span).split()) & _SECTOR_CLIENTS)
+
+
 def sector_clients(norm, about=None):
     """Clients du corpus pour les secteurs cités dans `norm` (5 au plus).
     `about` : texte où chercher que la question porte sur le studio (la relance
     enrichie, pour « et dans l'énergie ? »)."""
     if not _ABOUT_WORK.search(about or norm):
         return []
+    norm = _SELF_DESCRIPTION.sub(" ", norm)
     clients = []
     for pattern, names in _SECTORS:
         if pattern.search(norm):
@@ -1255,6 +1471,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     def _result(text, sources=None, route=None):
         if route:
             _trace(route=route)
+        _trace(final=text)
         if collect:
             return {"answer": text, "sources": sources or []}
         return text
@@ -1267,10 +1484,11 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     unconfirmed = {"en": _ENTITY_UNCONFIRMED_EN, "ja": _ENTITY_UNCONFIRMED_JA}.get(
         lang, _ENTITY_UNCONFIRMED)
 
-    # Le japonais passe par le pipeline français : question traduite, garde-fous
-    # et génération en français, puis réponse traduite. L'historique mixte
-    # FR/JA n'est pas fiable, il est écarté pour ces tours.
-    gen_history = [] if lang == "ja" else history
+    # Le japonais est cherché sur sa traduction française. En génération directe
+    # (config.JA_DIRECT), le modèle répond en japonais et l'historique, japonais
+    # lui aussi, lui est transmis. Sinon (génération en français puis réponse
+    # traduite), l'historique mixte FR/JA n'est pas fiable : il est écarté.
+    gen_history = [] if lang == "ja" and not config.JA_DIRECT else history
     q_work = q
     if lang == "ja":
         q_work = translate(q, "French", max_tokens=200) or q
@@ -1279,6 +1497,10 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     # Registre de la personne, sur sa question d'origine (le japonais n'en a pas).
     register = _register(q, full_history) if lang == "fr" else None
     conversational, query = classify(q_work)
+    if lang == "ja" and not conversational and classify(q)[0]:
+        # Politesse japonaise reconnue sur l'original (« ありがとうございます »),
+        # quelle que soit sa traduction.
+        conversational = True
     own_query = query
     if not conversational and lang != "ja":
         query = canonical_terms(query)
@@ -1295,13 +1517,17 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         _trace(route="smalltalk", question=q_model, history=gen_history)
         answer, data = ask_conversation(q_model, history=gen_history, lang=lang,
                                         register=register)
+        _trace(raw=answer)
         # L'adapter ajoute aussi « Sources : » aux réponses de politesse. Sans
         # extraits, seuls les chiffres de l'invite système sont autorisés.
-        answer, fixed = _guard_figures(_strip_meta(answer), config.system_prompt(), lang,
+        answer = _strip_meta(answer)
+        _trace(generated=answer)
+        answer, fixed = _guard_figures(answer, config.system_prompt(), lang,
                                        smalltalk=True)
         if not fixed:
             answer, fixed = _guard_names(answer, config.system_prompt(), docs, q_work,
                                          lang, register, smalltalk=True)
+        _trace(checked=answer, fixed=fixed)
         if not fixed:
             answer = ensure_language(answer, lang)
         usage = data.get("usage", {})
@@ -1358,7 +1584,14 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         hits, named = named_first(rag_query, hits, embedder, emb, docs)
         if named:
             print("(nom cité : fiches de", ", ".join(named), "en tête)")
-    exact = exact_record(own_query, hits) if lang == "fr" and not entity else None
+    # Fiche exacte et secteur se reconnaissent sur le français (questions des
+    # fiches, motifs des secteurs). Le japonais est déjà traduit ; l'anglais
+    # l'est ici, pour ces deux contrôles seulement (la recherche reste anglaise).
+    fr_own = own_query
+    if lang == "en" and not entity:
+        fr_own = translate(own_query, "French", max_tokens=200) or own_query
+        print("(question traduite pour secteur / fiche exacte :", fr_own + ")")
+    exact = exact_record(fr_own, hits) if not entity else None
     if exact:
         # La question est celle d'une fiche courte : le modèle ne reçoit qu'elle
         # (avec d'autres fiches, il résumait la plus longue et ignorait celle-ci,
@@ -1367,12 +1600,16 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         hits = [exact]
     sector, sector_records = [], []
     ask_history = gen_history
-    if (not exact and not entity and lang == "fr"
+    if (not exact and not entity
             and not _CITED.search(_normalize(query))):
         # Le secteur de la question elle-même prime (« et dans l'énergie ? »
         # après l'automobile) ; à défaut, celui de la relance enrichie.
-        own_sector = sector_clients(_normalize(own_query), about=_normalize(query))
-        clients = own_sector or sector_clients(_normalize(query))
+        # Un titre cité (« le film New Energy for Czechia ») ne désigne pas un
+        # secteur : titres et noms propres sont écartés de la recherche du secteur.
+        about = query if fr_own == own_query else f"{fr_own} {query}"
+        own_sector = sector_clients(_normalize(_sector_text(fr_own)),
+                                    about=_normalize(about))
+        clients = own_sector or sector_clients(_normalize(_sector_text(query)))
         if clients:
             extra, sector = sector_hits(clients, embedder, emb, docs)
             if sector:
@@ -1387,17 +1624,24 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
                     # Relance (« et dans l'énergie ? ») : la requête enrichie
                     # mêle l'ancien secteur ; on ne garde que le nouveau.
                     rag_query = (f"Quels projets SoWhen? a-t-il réalisés dans ce secteur "
-                                 f"(« {own_query} ») ?")
+                                 f"(« {own_query} ») ?" if lang == "fr" else
+                                 f"Which projects has SoWhen? done in this sector "
+                                 f"(“{own_query}”)?")
                 if follow_up or len(sector) == 1:
                     # Sans consigne, le modèle 3B pioche l'extrait le plus
                     # générique (une liste de clients) au lieu de la fiche.
-                    rag_query += (f" (Présente ce que SoWhen? a réalisé pour {names}, "
-                                  "d'après les extraits.)")
+                    sector_note = (f" (Présente ce que SoWhen? a réalisé pour {names}, "
+                                   "d'après les extraits.)" if lang == "fr" else
+                                   f" (Present what SoWhen? has done for {names}, "
+                                   "based on the excerpts.)")
                 else:
                     # Plusieurs clients : la simple liste les fait tous citer
                     # (une consigne « présente » n'en fait citer qu'un).
-                    rag_query += (f" (Projets de SoWhen? liés à ce secteur dans "
-                                  f"les extraits : {names}.)")
+                    sector_note = (f" (Projets de SoWhen? liés à ce secteur dans "
+                                   f"les extraits : {names}.)" if lang == "fr" else
+                                   f" (SoWhen? projects related to this sector in the "
+                                   f"excerpts: {names}.)")
+                rag_query += sector_note
                 if own_sector and gen_history:
                     # Avec l'historique, le modèle 3B recopie la liste du secteur
                     # précédent : la question nomme son secteur, elle se suffit.
@@ -1420,10 +1664,10 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         overlap = _overlap(_content_terms(query), hits)
         grounded = best >= min_score and (in_scope or overlap)
         cautious = (not grounded) and best >= soft_score and in_scope and overlap
-        if sector or exact:
-            # Les extraits viennent des fiches des clients du secteur, ou de la
-            # fiche dont la question est celle posée.
-            grounded, cautious = True, False
+    if sector or exact:
+        # Les extraits viennent des fiches des clients du secteur, ou de la
+        # fiche dont la question est celle posée.
+        grounded, cautious = True, False
 
     if not grounded and not cautious:
         # Hors sujet ou extraits non probants : aucune génération (le LoRA
@@ -1442,11 +1686,23 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     if dropped:
         print(f"(contexte réduit : {dropped} source(s) écartée(s) pour tenir dans -c 4096)")
 
-    answer, data = ask(rag_query, hits, max_tokens=args.max_tokens,
+    question_model = q if lang == "ja" and config.JA_DIRECT else rag_query
+    if sector and question_model is q:
+        # Japonais direct : la question d'origine, avec la consigne du secteur.
+        question_model = q + sector_note
+    _trace(route=("exact" if exact else "sector" if sector else
+                  "cautious" if cautious else "grounded"),
+           question=question_model, rag_query=rag_query, history=ask_history,
+           hits=[{"id": h["id"], "cos": round(h["cos"], 4)} for h in hits],
+           cautious=cautious, entity=entity, sector=list(sector),
+           exact=exact["id"] if exact else None)
+    answer, data = ask(question_model, hits, max_tokens=args.max_tokens,
                        temperature=args.temperature, history=ask_history,
                        cautious=cautious, entity=entity, lang=lang, register=register)
+    _trace(raw=answer)
     answer = _strip_meta(answer)
     generated = answer
+    _trace(generated=generated)
     previous = [m["content"] for m in gen_history or [] if m.get("role") == "assistant"]
     before = _previous_sentences(previous)
     if previous:
@@ -1458,6 +1714,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
             # régénère sans historique (sinon il est recopié).
             fresh = [h for h in hits if not _copied_from(h, previous)]
             print(f"(réponse déjà donnée : régénération avec {len(fresh)} extrait(s) non utilisés)")
+            _trace(regenerated=True)
             retry = None
             if fresh:
                 retry, data = ask(rag_query, fresh, max_tokens=args.max_tokens,
@@ -1473,10 +1730,12 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
                           else _ALREADY_SAID_TU if register == "tu" else _ALREADY_SAID)
         elif repeated:
             print(f"(phrase(s) déjà dite(s) retirée(s) : {len(repeated)})")
+            _trace(dropped_repeats=len(repeated))
             answer = deduped
     if sector and (_SECTOR_DENIAL.search(_normalize(answer)) or not answer.strip()):
         # Le modèle 3B nie parfois tout projet malgré les fiches du secteur.
         print("(secteur : réponse niant les projets remplacée par les fiches)")
+        _trace(sector_fallback=True)
         answer = sector_summary(sector_records, sector)
     if entity:
         # Le modèle ne doit attribuer que des rôles réellement présents dans les
@@ -1487,6 +1746,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         missing = [r for r in claimed if r not in evidence]
         if missing:
             print("VÉRIF : rôle(s) absent(s) des extraits ->", ", ".join(missing))
+            _trace(role_unconfirmed=missing)
             answer = unconfirmed
     fixed = answer == unconfirmed
     if not fixed:
@@ -1495,20 +1755,28 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         # question n'en fait pas partie : un chiffre avancé par l'utilisateur
         # (« votre CA est de 5 M€ ? ») ne doit pas être confirmé.
         facts = " ".join(h["text"] for h in hits) + " " + config.system_prompt()
+        unguarded = answer
         answer, fixed = _guard_figures(answer, facts, lang)
+        if answer != unguarded:
+            _trace(guard_figures=True)
     if not fixed:
         # Noms : extraits, invite système, et réponses précédentes de cette API
         # (signées, donc déjà passées par ce contrôle) pour suivre le fil.
         said = " ".join(m["content"] for m in gen_history or []
                         if m.get("role") == "assistant")
+        unguarded = answer
         answer, fixed = _guard_names(answer, facts + " " + said, docs, q_work, lang,
                                      register)
+        if answer != unguarded:
+            _trace(guard_names=True)
     if exact and answer != generated:
         # Un contrôle a dû couper la reformulation (« UEFN » ajouté par le
         # modèle) : la réponse de la fiche, telle quelle, est plus sûre.
         print("(fiche exacte : reformulation retouchée, réponse de la fiche reprise)")
         answer = exact["text"].split("Réponse / extrait :", 1)[1].strip()
         fixed = False
+        _trace(exact_fallback=True)
+    _trace(checked=answer, fixed=fixed)
     if not fixed:
         answer = ensure_language(answer, lang)
     usage = data.get("usage", {})

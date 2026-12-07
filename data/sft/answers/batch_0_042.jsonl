@@ -1,0 +1,40 @@
+{"task_id": "XJ0231#t0", "answer": "年間の売上高は、SoWhen?の公式データには記載がなく、財務結果はサイトで公表されていません。ただし、2021年に売上が30 %増えたことは紹介されています。詳しく知りたい場合は、サイトのお問い合わせフォームから連絡してください。", "used_sources": [1, 2], "answerable": "partial"}
+{"task_id": "XJ0232#t0", "answer": "Alstomのプロジェクトに関わった人数は、公式データには記載がありません。Innotrans向けには、SoWhen?のチームが6件のプロジェクトと33本の動画を制作したと紹介されています。", "used_sources": [1], "answerable": "partial"}
+{"task_id": "XJ0233#t0", "answer": "Unityで手がけたプロジェクトは、SoWhen?の公式データには記載がありません。Unreal Engine 5では、Alstomの仮想世界やDisney+のThe Wall of Shadowsなどを制作しています。", "used_sources": [2], "answerable": "none"}
+{"task_id": "XJ0238#t0", "answer": "Unrealの開発者の人数は、公式データには詳しく記載がありません。チーム全体は10名で構成されており、2014年からUnreal Engineで専門性を高めてきました。", "used_sources": [7, 2], "answerable": "partial"}
+{"task_id": "XJ0239#t0", "answer": "ショールームに関わった人数は、公式データには記載がありません。Alstomは2022年のInnotrans展でこのショールームを公開し、SoWhen?のチームはその機会に6件のプロジェクトと33本の動画を制作しました。", "used_sources": [1, 2], "answerable": "partial"}
+{"task_id": "XJ0246#t0", "answer": "映画スタジオ向けの案件は、公式データには記載がありません。ただしSoWhen?はもともと合成画像と特殊効果の制作から始まり、映画、広告、イベント向けのコンテンツを作ってきました。", "used_sources": [5], "answerable": "partial"}
+{"task_id": "XJ0253#t0", "answer": "はい、EDF向けに「New Energy for Czechia」というリアルタイム3D映像を制作しています。独自のツールとcesiumで制作を効率化し、できあがった仮想世界の中で、リアルタイムかつ4kで撮影しました。", "used_sources": [4], "answerable": "full"}
+{"task_id": "XJ0254#t0", "answer": "はい、Airbus Corporate Jetsのショールームに協力しました。Toulouseに開設された事業顧客向けのクリエーションスタジオで、Two Twentyの客室をカスタマイズでき、機体の中にいるような没入感も得られます。", "used_sources": [1, 2], "answerable": "full"}
+{"task_id": "XJ0256#t0", "answer": "製造業のクライアントについては、公式データに具体的な記載がありません。SoWhen?は、さまざまな分野の大企業を相手に、デジタル資産の戦略的な構築と活用を支援していると紹介されています。", "used_sources": [1], "answerable": "none"}
+{"task_id": "XJ0259#t0", "answer": "はい、航空分野ではAirbus Corporate Jetsに協力しました。同社がToulouseに開いた事業顧客向けのスタジオで、SoWhen?は拡張型ショールームに貢献しています。デザインと内装はOssatureが担当しました。", "used_sources": [1, 2, 4], "answerable": "full"}
+{"task_id": "XJ0260#t0", "answer": "はい、航空機メーカーの子会社であるAirbus Corporate Jetsのショールームに、SoWhen?は専門性を提供しました。Toulouseのスタジオでは、Two Twentyの客室をカスタマイズでき、競合の機体と実物大で比べることも目的の一つでした。", "used_sources": [1, 4], "answerable": "full"}
+{"task_id": "XJ0263#t0", "answer": "Alstomは、SoWhen?のクライアントでありパートナーで、グリーンモビリティと鉄道産業の世界的リーダーとされています。SoWhen?は同社のために、Unreal Engine 5で作った4 km²の仮想世界「The Alstom's Virtual Showroom」を制作しました。", "used_sources": [2, 3], "answerable": "full"}
+{"task_id": "XJ0265#t0", "answer": "Ynov Campusとは、全国規模のコンクールYESを共同で開催する関係です。学生が一週間でFortniteのゲーム世界をUEFNで作ります。また、All for Content展のYnov'Dayでは、HP FranceとAlstomの事例を講演で紹介しました。", "used_sources": [4, 5], "answerable": "full"}
+{"task_id": "XJ0266#t0", "answer": "Liviは、LVMHグループの100 %バーチャルなミューズで、同グループの技術革新の新しい顔です。Viva Technologie 2022で公開され、SoWhen?がモーションキャプチャとUnreal Engineのレンダリングで命を吹き込みました。女優のJeannetteがその動きを演じています。", "used_sources": [1, 2], "answerable": "full"}
+{"task_id": "XJ0268#t0", "answer": "Mathieu Pradatは、没入型の仮想現実・複合現実作品「Rencontres」の作者で、アーティストであり監督です。作品はSoWhen?とLa Prairie Productionsが共同制作しています。2021年の二月には、SoWhen?の共同創業者Freddy Konéが、Institut Français de Saint-Pétersbourgで彼とともに作品を紹介しました。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0269#t0", "answer": "Annalisa De SimoneはMichelinのTopic Leader Recherche et Innovationで、SoWhen?の協業相手側の人物です。Regen'Labのインタラクティブな模型をめぐるSoWhen?との協力について、証言を寄せています。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0270#t0", "answer": "Alexis Bonnetは、SoWhen?がAlstomのために作った革新的な仮想世界の発案者です。スタジオの創業期からその歩みに寄り添ってきましたが、VivaTech 2023の会場には来ていませんでした。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0271#t0", "answer": "Annalisa De Simoneは、MichelinでTopic Leader Recherche et Innovationを務める人物です。SoWhen?と取り組んだインタラクティブな模型Regen'Labについて、協業の様子を証言しています。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0272#t0", "answer": "Annalisa De Simoneは、Michelinに所属し、Topic Leader Recherche et Innovationの肩書きを持つ人物です。Regen'Labのインタラクティブな模型でのSoWhen?との協力について、コメントを寄せています。", "used_sources": [1], "answerable": "full"}
+{"task_id": "XJ0273#t0", "answer": "Flexisは、都市部のラストワンマイル物流に特化した欧州の新興ブランドで、Renault Group、Volvo Group、CMA CGMの合弁事業から生まれました。SoWhen?はクライアントのFlexisのためにFlexis Virtual Universeを制作し、MetaHumansのYvetteとLéonが主要な職種を体現しています。", "used_sources": [1, 2, 3], "answerable": "full"}
+{"task_id": "XJ0274#t0", "answer": "Jeannetteは、LVMHのバーチャルなミューズであるLiviを演じた女優です。SoWhen?のバーチャルプロダクションスタジオで、モーションキャプチャによってLiviに動きを与えました。", "used_sources": [1, 2], "answerable": "full"}
+{"task_id": "XJ0275#t0", "answer": "FlexisはSoWhen?のクライアントです。SoWhen?は、新しい都市物流ブランドであるFlexisの魅力を伝えるため、3Dリアルタイムの仮想世界Flexis Virtual Universeを企画し制作しました。この世界は、ブランドの発信や製品デモ、ビジネス用途を支える、発展し続ける道具として考えられています。", "used_sources": [4, 7], "answerable": "full"}
+{"task_id": "XJ0276#t0", "answer": "Safety Busは、15年にわたり職業上のリスク予防の研修に携わる主要な組織で、大企業や自治体向けに対面の研修を行っています。SoWhen?はこの組織と、火災時の安全の反射神経を高める拡張現実のシミュレーションアプリを設計しました。BPCEグループと協力し、HTC VIVEの技術を使っています。", "used_sources": [1, 3], "answerable": "full"}
+{"task_id": "XJ0277#t0", "answer": "はい、HP FranceはSoWhen?のクライアントです。Lyonで開かれた会議のHPのブースに向けて、インタラクティブな模型と仮想現実の体験を組み合わせた装置を作りました。インクカートリッジのリサイクルの流れを説明する内容です。", "used_sources": [1, 3], "answerable": "full"}
+{"task_id": "XJ0278#t0", "answer": "Disneyは、The Walt Disney Company Franceを通じたSoWhen?のクライアントです。Disney+のHawkeye公開に合わせ、没入型でインタラクティブな拡張フォトブースを制作しました。さらにDisney+向けに、人工知能で来場者に反応するイベント装置The Wall of Shadowsも手がけています。", "used_sources": [1, 6], "answerable": "full"}
+{"task_id": "XJ0279#t0", "answer": "HP FranceはSoWhen?のクライアントです。SoWhen?はVivaTechでHP FranceのFortniteでの事例を紹介し、Ynov Campusと開いたYnov'Dayでも、Alstomと並べてクライアント事例として取り上げました。HPのブース向けには、インクカートリッジのリサイクルを説明する装置も作っています。", "used_sources": [1, 2], "answerable": "full"}
+{"task_id": "XJ0281#t0", "answer": "Louis Cacciuttoloは、スペクタクルFLAMEでSoWhen?のパートナーとなったVRrOOmを代表する人物です。ライブパフォーマンスの世界の出身で、没入型の技術に魅力を感じています。SoWhen?のAlexandra de Tournemireが、企画の成り立ちについて彼と話しました。", "used_sources": [1, 3], "answerable": "full"}
+{"task_id": "XJ0283#t0", "answer": "ありがとうございます、嬉しいです！SoWhen?のサービスや実績、技術について、お気軽にご質問ください。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0284#t0", "answer": "かしこまりました。SoWhen?の実績やサービスについて知りたいことがあれば、いつでもお尋ねください。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0285#t0", "answer": "ありがとうございます！SoWhen?や使っている技術について、ほかにもご質問があればどうぞ。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0286#t0", "answer": "どういたしまして、お役に立てて嬉しいです！SoWhen?についてほかにも知りたいことがあれば、お気軽にどうぞ。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0287#t0", "answer": "承知しました。SoWhen?のプロジェクトや技術について知りたいことがあれば、いつでもお答えします。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0288#t0", "answer": "またお待ちしています！SoWhen?について聞きたいことがあれば、いつでもどうぞ。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0289#t0", "answer": "ありがとうございます、嬉しいです！SoWhen?のサービスや実績について、ご質問があればお答えします。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0290#t0", "answer": "はい、承知しました。SoWhen?のサービスや実績について質問があれば、いつでもどうぞ。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0291#t0", "answer": "ありがとうございます、嬉しいです！SoWhen?のサービスや実績、技術についてお知りになりたいことがあれば、お気軽にご質問ください。", "used_sources": [], "answerable": "none"}
+{"task_id": "XJ0292#t0", "answer": "どういたしまして！SoWhen?のプロジェクトやサービスについて、ほかにもご質問があればお答えします。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0293#t0", "answer": "ありがとうございます。SoWhen?についてご質問があれば、いつでもお気軽にどうぞ。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0294#t0", "answer": "どういたしまして！SoWhen?について知りたいことがあれば、引き続きお答えします。", "used_sources": [], "answerable": "full"}
+{"task_id": "XJ0295#t0", "answer": "私はSoWhen?のバーチャルアシスタントで、人間ではなく人工知能です。SoWhen?は人工知能を人を支える道具と位置づけ、倫理的であるべきだと考えています。SoWhen?の実績や技術についてのご質問にお答えします。", "used_sources": [1], "answerable": "full"}
