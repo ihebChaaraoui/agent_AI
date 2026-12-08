@@ -1,18 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Chargement des jeux (évaluation, SFT au format messages), prompt RAG et labels."""
+"""Chargement du jeu SFT (format messages), prompt RAG et labels."""
 
 import json
 from pathlib import Path
-
-
-def load_eval(path):
-    items = []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                items.append(json.loads(line))
-    return items
 
 
 def rag_user_prompt(question, context):

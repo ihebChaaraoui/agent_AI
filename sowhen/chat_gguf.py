@@ -901,16 +901,6 @@ def classify(question):
     return False, core
 
 
-def is_conversational(question):
-    return classify(question)[0]
-
-
-_EN_WORDS = re.compile(
-    r"\b(the|what|who|which|where|when|why|how|is|are|was|were|do|does|did|"
-    r"can|could|would|should|you|your|tell|please|introduce|hello|hi|hey|"
-    r"thanks|thank|goodbye|bye)\b")
-
-
 _JA_CHARS = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 # Mots fran\u00e7ais d'une r\u00e9ponse cens\u00e9e \u00eatre anglaise. En minuscules seulement :
 # \u00ab CES \u00bb, \u00ab Le Mans \u00bb, \u00ab La Prairie \u00bb sont des noms, pas du fran\u00e7ais.
@@ -1817,7 +1807,7 @@ def main():
     if not healthy(config.GGUF_PORT):
         if args.no_start:
             sys.exit(f"serveur absent sur http://127.0.0.1:{config.GGUF_PORT} "
-                     f"(lancer sowhen-gguf\\serve_v5.cmd, ou retirer --no-start)")
+                     f"(lancer start-llm.bat, ou retirer --no-start)")
         start_server(config.GGUF_PORT, None if args.base else config.LORA_GGUF)
 
     emb, docs = load_rag()

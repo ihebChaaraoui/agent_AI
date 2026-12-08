@@ -5,9 +5,19 @@
 .venv
 sowhen-gguf
 sowhen-train-out
-sowhen-lora-adapter
-sowhen-lora-adapter-v5
+sowhen-lora-adapter*
 deploy/models
 models/Llama-3.2-3B-Instruct-bnb-4bit
 sowhen-rag/embeddings.npz.bak
 *.log
+# Le Dockerfile copie explicitement ce dont il a besoin : on allège le contexte.
+data
+runs
+web
+docs
+tests
+graft
+.claude
+.pytest_cache
+unsloth_compiled_cache
+models/Llama-3.2-3B-Instruct-config-only

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Chargement du modèle (Unsloth, 4 bits) pour l'entraînement et l'inférence transformers.
+"""Chargement du modèle (Unsloth, 4 bits) pour l'entraînement.
 
 Le modèle de base est Llama 3.2 3B **Instruct** : c'est lui que sert llama.cpp
 (Llama-3.2-3B-Instruct-Q4_K_M.gguf), l'adaptateur doit donc être appris dessus.
@@ -37,12 +37,12 @@ def base_model_name():
     return DEFAULT_BASE
 
 
-def load_model(seq_len, for_inference=False, model_name=None, adapter=None):
-    """(model, tokenizer, use_bf16). `adapter` : dossier PEFT à charger (inférence)."""
+def load_model(seq_len, model_name=None):
+    """(model, tokenizer, use_bf16) : modèle de base en 4 bits pour l'entraînement."""
     import torch
     from unsloth import FastLanguageModel
 
-    name = adapter or model_name or base_model_name()
+    name = model_name or base_model_name()
     use_bf16 = torch.cuda.is_bf16_supported()
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name=name,
@@ -52,16 +52,5 @@ def load_model(seq_len, for_inference=False, model_name=None, adapter=None):
     )
     if tokenizer.chat_template is None:
         sys.exit(f"{name} n'a pas de chat template : utiliser la version Instruct du modèle.")
-    if for_inference:
-        FastLanguageModel.for_inference(model)
     print(f"Modèle : {name} | seq {seq_len} | {'bf16' if use_bf16 else 'fp16'}")
     return model, tokenizer, use_bf16
-
-
-def build_inputs(tokenizer, question, hits, lang="fr", register=None):
-    """Prompt RAG identique à celui de l'API (rag_messages), tokenisé."""
-    from .chat_gguf import rag_messages
-
-    messages = rag_messages(question, hits, lang=lang, register=register)
-    return tokenizer.apply_chat_template(messages, add_generation_prompt=True,
-                                         return_tensors="pt")

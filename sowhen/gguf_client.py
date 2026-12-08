@@ -2,7 +2,7 @@
 """Client llama-server : lancement du serveur, appel OpenAI, prompt et contrôles.
 
 llama.cpp ne fait pas de retrieval : ce module met en forme le bloc d'extraits
-côté client (chat_gguf.py) et fournit l'accès HTTP brut (ask8091.py).
+côté client (chat_gguf.py).
 """
 
 import json
@@ -14,9 +14,6 @@ import urllib.request
 
 from . import config
 from .data import rag_user_prompt
-from .textcheck import unverified_numbers
-
-REFUSAL = config.GUARDRAIL_REFUSAL
 
 
 def url(port=config.GGUF_PORT):
@@ -71,8 +68,3 @@ def build_messages(question, hits):
         for i, h in enumerate(hits))
     return [{"role": "system", "content": config.system_prompt()},
             {"role": "user", "content": rag_user_prompt(question, context)}]
-
-
-def check_numbers(answer, hits):
-    facts = " ".join(h["text"] for h in hits)
-    return sorted(set(unverified_numbers(answer, facts)))

@@ -14,7 +14,6 @@ MODELS_DIR = ROOT / "models"
 RAG_DIR = ROOT / "sowhen-rag"
 GGUF_DIR = ROOT / "sowhen-gguf"
 TRAIN_DIR = ROOT / "sowhen-train-out"
-ADAPTER_DIR = ROOT / "sowhen-lora-adapter"
 
 EMBEDDER_DIR = MODELS_DIR / "paraphrase-multilingual-MiniLM-L12-v2"
 BASE_MODEL_4BIT = MODELS_DIR / "Llama-3.2-3B-Instruct-bnb-4bit"
@@ -34,17 +33,6 @@ JA_DIRECT = os.environ.get("SOWHEN_JA_DIRECT", "0") == "1"
 
 GGUF_PORT = int(os.environ.get("GGUF_PORT", "8091"))
 MIN_RETRIEVAL_SCORE = 0.61
-
-DEFAULT_SEQ_LEN = 1024
-INFER_SEQ_LEN = 2048
-LORA_R = 8
-
-USER_MARK = "<|start_header_id|>user<|end_header_id|>\n\n"
-ASSISTANT_MARK = "<|start_header_id|>assistant<|end_header_id|>\n\n"
-
-GUARDRAIL_REFUSAL = (
-    "Je ne dispose pas de sources suffisantes pour répondre à cette question."
-)
 
 SYSTEM_PROMPT = (
     "Tu es l'assistant officiel de SoWhen?, le studio français spécialisé des "

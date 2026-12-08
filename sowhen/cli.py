@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Interface en ligne de commande : train / export-gguf / evaluate / ask / retrieve.
+"""Interface en ligne de commande : train / export-gguf / evaluate.
 
 Chaque sous-commande importe son module à l'exécution : `train --help` ne
 charge ni torch ni le RAG, et un module absent ne bloque pas les autres.
@@ -8,8 +8,6 @@ charge ni torch ni le RAG, et un module absent ne bloque pas les autres.
 import argparse
 import importlib
 import os
-
-from . import config
 
 
 def _lazy(module, func):
@@ -39,22 +37,6 @@ def main():
 
     from .evaluate import build_parser as eval_parser
     eval_parser(sub)
-
-    a = sub.add_parser("ask", parents=[common], help="RAG + génération transformers (GPU)")
-    a.add_argument("question", nargs="*")
-    a.add_argument("--seq", type=int, default=config.INFER_SEQ_LEN)
-    a.add_argument("--top-k", type=int, default=7)
-    a.add_argument("--max-new-tokens", type=int, default=300)
-    a.add_argument("--eval-file", default=None,
-                   help="JSONL d'évaluation (id/category/question/expected)")
-    a.add_argument("--min-score", type=float, default=config.MIN_RETRIEVAL_SCORE)
-    a.add_argument("--repetition-penalty", type=float, default=1.15)
-    a.set_defaults(func=_lazy("ask", "cmd_ask"))
-
-    q = sub.add_parser("retrieve", parents=[common], help="teste la recherche seule (CPU)")
-    q.add_argument("question", nargs="+")
-    q.add_argument("--top-k", type=int, default=4)
-    q.set_defaults(func=_lazy("ask", "cmd_retrieve"))
 
     args = p.parse_args()
     if getattr(args, "online", False):
