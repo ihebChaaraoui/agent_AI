@@ -64,6 +64,17 @@ def test_typo_on_corpus_name(vocab):
         "SoWhen? a travaillé pour Michelin."
 
 
+@pytest.mark.parametrize("typo", ["owhen", "sowen", "sowhn", "sowhe", "swhen", "Sowehn"])
+def test_brand_typo(vocab, typo):
+    # La marque à une lettre près, quelle que soit l'initiale ou la longueur.
+    assert vocab.fix_question(f"qui dirige {typo}")[0] == "qui dirige SoWhen?"
+
+
+@pytest.mark.parametrize("text", ["when did you start?", "Owen a travaillé avec vous ?"])
+def test_brand_lookalikes_untouched(vocab, text):
+    assert vocab.fix_question(text) == (text, [])
+
+
 def test_short_lowercase_word_is_not_a_name(vocab):
     # En minuscules, il faut 7 lettres : « alstmo » (6) peut être un mot ordinaire.
     assert vocab.fix_question("et pour alstmo ?") == ("et pour alstmo ?", [])

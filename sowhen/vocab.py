@@ -129,6 +129,14 @@ class Vocabulary:
             return None                    # terminaison (pluriel, accord) : pas une faute
         return name
 
+    def _near_brand(self, key):
+        """La marque (« SoWhen? ») à une lettre près, quelle que soit l'initiale :
+        « owhen », « sowen », « swhen », « sowhe »."""
+        if len(key) < MIN_FUZZY_LEN or not key.isalpha():
+            return None
+        found = [b for b in self.marked if _distance(key, b, 1) <= 1]
+        return found[0] if len(found) == 1 else None
+
     def _fix(self, text, fuzzy, keep=frozenset()):
         spans = _spans(text)
         out, changes, last = [], [], 0
@@ -140,10 +148,12 @@ class Vocabulary:
             target = None
             if k in self.case_fixed:
                 target = self.canonical[k]
-            elif (len(k) >= (MIN_FUZZY_LEN if word[:1].isupper() else MIN_LOWER_LEN)
-                    and k not in self.known and k not in keep
+            elif (k not in self.known and k not in keep
                     and fuzzy(word, text[max(0, m.start() - 3):m.start()])):
-                near = self._near_name(k)
+                near = self._near_brand(k)
+                if (not near and len(k) >= (MIN_FUZZY_LEN if word[:1].isupper()
+                                             else MIN_LOWER_LEN)):
+                    near = self._near_name(k)
                 if near:
                     target, k = self.canonical[near], near
             if target is None:

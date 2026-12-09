@@ -120,7 +120,8 @@ _DEF_LIKE = re.compile(
     r"who is|what is)\b")
 _TEAM = re.compile(r"\b(mohamed|marouene|freddy|kone)\b")
 _SOWHEN_MARK = re.compile(
-    r"\b(sowhen|so when|vos|votre|vous|studio|agence|chez vous|your|you|company)\b")
+    r"\b(sowhen|so when|vos|votre|vous|studio|agence|chez vous|your|you|company|"
+    r"boite|entreprise|societe|ta boite|ton entreprise|ta societe)\b")
 _UNKNOWN_PERSON = (
     "Je ne peux pas décrire cette personne ou cette entité à partir des données "
     "officielles de SoWhen? : elles ne contiennent pas de fiche à son sujet. Je "
@@ -163,6 +164,25 @@ _ROLE_VERB = re.compile(
 
 def _asks_role(norm):
     return bool(_ROLE_QUERY.search(norm) or _ROLE_VERB.search(norm))
+
+
+def _about_sowhen(norm):
+    """La question vise SoWhen? : elle le nomme (ou « vous », « la boîte »), ou
+    c'est une question de rôle qui ne nomme personne (« qui dirige ? », « qui
+    est le CEO ? ») : posée à l'assistant du studio, elle porte sur le studio."""
+    if _SOWHEN_MARK.search(norm):
+        return True
+    if not _asks_role(norm):
+        return False
+    rest = _ROLE_VERB.sub(" ", _ROLE_QUERY.sub(" ", norm)).replace("?", " ")
+    return not (_content_terms(rest) - {"qui", "who", "est", "the", "is"})
+
+
+# « Qui dirige la boîte ? » : dans une question de rôle, la boîte, c'est SoWhen?.
+_COMPANY_REF = re.compile(
+    r"\b(?:la|ta|votre|l['’]\s?)\s*(?:boîte|boite|entreprise|société|societe|agence|studio)\b"
+    r"|\b(?:the|your)\s+(?:company|studio|agency|business)\b",
+    re.IGNORECASE)
 
 
 _ROLE_WORDS = re.compile(
@@ -1389,6 +1409,8 @@ def canonical_terms(query):
     # et offres » oui (0,66-0,74) et apporte le terme commun exigé par le garde-fou.
     for pattern, repl in _WORD_SYNONYMS:
         query = pattern.sub(repl, query)
+    if _asks_role(_normalize(query)):
+        query = _COMPANY_REF.sub("SoWhen", query)
     norm = _normalize(query)
     worked = _WORKED_FOR.search(norm)
     if worked:
@@ -1743,17 +1765,17 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     if _WHO.search(norm_query):
         if _TEAM.search(norm_query):
             pass
-        elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
+        elif _asks_role(norm_query) and not _about_sowhen(norm_query):
             print("RÉPONSE :", unconfirmed)
             print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
             return _result(unconfirmed, route="fixed:role")
         elif _CITED.search(norm_query):
             entity = True
-        elif not _SOWHEN_MARK.search(norm_query):
+        elif not _about_sowhen(norm_query):
             print("RÉPONSE :", unknown)
             print("(identité hors équipe SoWhen? — réponse non générée)")
             return _result(unknown, route="fixed:unknown_person")
-    elif _asks_role(norm_query) and not _SOWHEN_MARK.search(norm_query):
+    elif _asks_role(norm_query) and not _about_sowhen(norm_query):
         print("RÉPONSE :", unconfirmed)
         print("(rôle demandé sur une entité hors SoWhen? — pas de génération)")
         return _result(unconfirmed, route="fixed:role")
