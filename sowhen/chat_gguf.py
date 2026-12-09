@@ -610,7 +610,9 @@ def _proper_index(docs):
 def proper_words(docs):
     """Mots que le corpus n'écrit qu'avec une majuscule, en milieu de phrase
     (noms propres : « Takolor », « Multivert » ; pas « Écris » en début de
-    phrase), hors URL."""
+    phrase), hors URL. S'y ajoutent les noms à casse mixte que le corpus écrit
+    presque toujours ainsi (vocab.py) : une seule graphie en minuscules,
+    « (metahuman…) », ne fait pas de « MetaHuman » un mot ordinaire."""
     key = id(docs)
     if key not in _PROPER:
         words = set()
@@ -618,8 +620,9 @@ def proper_words(docs):
             text = _URLISH.sub(" ", d.get("text", "") + " " + d.get("question", ""))
             for w in re.findall(r"(?<=[a-zà-ÿ0-9,;'’] )[A-ZÀ-Ý][A-Za-zÀ-ÿ'’-]*", text):
                 words.update(_normalize(w).split())
+        cased = {w for k in vocabulary(docs).case_fixed for w in _normalize(k).split()}
         _PROPER.clear()
-        _PROPER[key] = words - common_words(docs)
+        _PROPER[key] = (words - common_words(docs)) | cased
     return _PROPER[key]
 
 
@@ -1777,6 +1780,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     # suffixe « de SoWhen ? » y fait remonter les questions sur le CEO.
     rag_query = query if entity else retrieval_query(query)
     hits = retrieve(rag_query, embedder, emb, docs, top_k=args.top_k)
+    named = []
     if lang != "ja":
         hits, named = named_first(rag_query, hits, embedder, emb, docs)
         if named:
@@ -1861,6 +1865,11 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         overlap = _overlap(_content_terms(query), hits)
         grounded = best >= min_score and (in_scope or overlap)
         cautious = (not grounded) and best >= soft_score and in_scope and overlap
+        if named and not grounded:
+            # La question cite un nom du corpus et les extraits en tête le
+            # contiennent (« Vous utilisez OptiTrack ? », 0,47) : l'embedder pèse
+            # peu un nom rare, ce n'est pas une question hors sujet.
+            cautious = True
     if sector or exact:
         # Les extraits viennent des fiches des clients du secteur, ou de la
         # fiche dont la question est celle posée.

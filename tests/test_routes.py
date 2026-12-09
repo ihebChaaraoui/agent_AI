@@ -110,6 +110,30 @@ def test_who_are_you_written_fast(pipe, question):
 
 
 @pytest.mark.parametrize("question", [
+    "C'est quoi un MetaHuman ?", "C'est quoi, un MetaHuman ?", "Qu'est-ce qu'un MetaHuman ?"])
+def test_cased_corpus_name_finds_its_record(pipe, question):
+    # Le corpus écrit une fois « (metahuman…) » en minuscules : MetaHuman reste
+    # un nom, et sa fiche passe devant « Depuis quand SoWhen? existe-t-il… ».
+    cap, call = capture(pipe, question)
+    assert cap["route"] == "grounded"
+    assert "metahuman" in " ".join(h["text"] for h in pipe.hits_of(call)[:3]).lower()
+
+
+@pytest.mark.parametrize("question", [
+    "Vous utilisez OptiTrack ?", "Vous utilisez ChatGPT ?"])
+def test_cited_corpus_name_is_not_out_of_scope(pipe, question):
+    # Nom rare, score faible (0,47) mais fiches qui le citent : réponse prudente.
+    cap, _ = capture(pipe, question)
+    assert cap["route"] == "cautious"
+
+
+@pytest.mark.parametrize("question", ["Vous travaillez avec Toyota ?", "c qui iheb"])
+def test_name_absent_from_corpus_still_refused(pipe, question):
+    cap, _ = capture(pipe, question)
+    assert cap["route"].startswith("fixed:")
+
+
+@pytest.mark.parametrize("question", [
     "tu sais qui a fait le stand Michelin ?", "t'as qui comme clients ?"])
 def test_qui_in_a_real_question_is_not_small_talk(pipe, question):
     cap, _ = capture(pipe, question)
