@@ -29,6 +29,7 @@ from . import config
 from .gguf_client import build_messages, healthy, post, start_server, url
 from .rag import get_embedder, load_rag, retrieve
 from .textcheck import unverified_numbers
+from .vocab import vocabulary
 
 
 # Budget approximatif du bloc d'extraits : le serveur tourne avec -c 4096 et
@@ -1469,6 +1470,25 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
             return {"answer": text, "sources": sources or []}
         return text
 
+    # Orthographe d'après le corpus (sowhen/vocab.py) : « Michlin » -> « Michelin »,
+    # « sowhen » -> « SoWhen? », avant la recherche et le routage.
+    vocab = vocabulary(docs)
+    q, q_fixes = vocab.fix_question(q)
+    spelled = []
+
+    def _spell(text):
+        """Réponse du modèle ramenée aux graphies du corpus. Les mots de la
+        personne (question, historique) ne sont pas changés en nom du corpus."""
+        keep = " ".join([q, q_work] + [m["content"] for m in full_history
+                                        if m.get("role") == "user"])
+        text, changes = vocab.fix_answer(text, keep_from=keep)
+        if changes:
+            print("(orthographe de la réponse :",
+                  ", ".join(f"{a} -> {b}" for a, b in changes) + ")")
+            spelled.extend(changes)
+            _trace(vocab_fixed=list(spelled))
+        return text
+
     lang = _language(q)
     out_of_scope = {"en": _OUT_OF_SCOPE_EN, "ja": _OUT_OF_SCOPE_JA}.get(
         lang, _OUT_OF_SCOPE)
@@ -1485,7 +1505,13 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
     q_work = q
     if lang == "ja":
         q_work = translate(q, "French", max_tokens=200) or q
+        q_work, more = vocab.fix_question(q_work)
+        q_fixes += more
         print("(question traduite :", q_work + ")")
+    if q_fixes:
+        print("(orthographe de la question :",
+              ", ".join(f"{a} -> {b}" for a, b in q_fixes) + ")")
+        _trace(question_fixed=q_fixes)
 
     # Registre de la personne, sur sa question d'origine (le japonais n'en a pas).
     register = _register(q, full_history) if lang == "fr" else None
@@ -1513,7 +1539,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         _trace(raw=answer)
         # L'adapter ajoute aussi « Sources : » aux réponses de politesse. Sans
         # extraits, seuls les chiffres de l'invite système sont autorisés.
-        answer = _strip_meta(answer)
+        answer = _spell(_strip_meta(answer))
         _trace(generated=answer)
         answer, fixed = _guard_figures(answer, config.system_prompt(), lang,
                                        smalltalk=True)
@@ -1693,7 +1719,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
                        temperature=args.temperature, history=ask_history,
                        cautious=cautious, entity=entity, lang=lang, register=register)
     _trace(raw=answer)
-    answer = _strip_meta(answer)
+    answer = _spell(_strip_meta(answer))
     generated = answer
     _trace(generated=generated)
     previous = [m["content"] for m in gen_history or [] if m.get("role") == "assistant"]
@@ -1714,7 +1740,7 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
                                   temperature=args.temperature, history=None,
                                   cautious=cautious, entity=entity, lang=lang,
                                   register=register)
-                retry, _ = _drop_sentences(_strip_meta(retry),
+                retry, _ = _drop_sentences(_spell(_strip_meta(retry)),
                                            lambda s: _said_before(s, before))
             if retry and not _repeats(retry, previous):
                 answer, hits = retry, fresh

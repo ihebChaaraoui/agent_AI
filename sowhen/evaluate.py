@@ -167,6 +167,8 @@ def pipeline_flags(trace, final):
         "dropped_repeats": bool(trace.get("dropped_repeats")),
         "sector_fallback": bool(trace.get("sector_fallback")),
         "exact_fallback": bool(trace.get("exact_fallback")),
+        "vocab_fixed": bool(trace.get("vocab_fixed")),
+        "question_fixed": bool(trace.get("question_fixed")),
         "changed_by_pipeline": bool(gen) and checked is not None and checked != gen,
     }
 
@@ -258,7 +260,7 @@ BOOL_METRICS = ["leak", "figures", "names", "first_person", "register_error",
                 "retrieval_hit"]
 PIPE_METRICS = ["fixed_message", "changed_by_pipeline", "guard_figures", "guard_names",
                 "role_unconfirmed", "regenerated", "dropped_repeats", "sector_fallback",
-                "exact_fallback"]
+                "exact_fallback", "vocab_fixed", "question_fixed"]
 
 
 def _group_key(row):
@@ -280,7 +282,9 @@ def summarize(rows):
             if vals:
                 s[k] = {"rate": round(sum(vals) / len(vals), 3), "n": len(vals)}
         for k in PIPE_METRICS:
-            s[k] = {"rate": round(sum(r["pipeline"][k] for r in rs) / len(rs), 3), "n": len(rs)}
+            # .get : les runs antérieurs n'ont pas les drapeaux ajoutés depuis.
+            s[k] = {"rate": round(sum(r["pipeline"].get(k, False) for r in rs) / len(rs), 3),
+                    "n": len(rs)}
         for k in ("sentences", "words", "copy_max"):
             vals = [r["metrics"][k] for r in rs if k in r["metrics"]]
             if vals:
@@ -302,6 +306,8 @@ _LABELS = {
     "role_unconfirmed": "Rôle non confirmé", "regenerated": "Régénération",
     "dropped_repeats": "Phrases répétées retirées", "sector_fallback": "Repli secteur",
     "exact_fallback": "Repli fiche exacte",
+    "vocab_fixed": "Orthographe de la réponse corrigée",
+    "question_fixed": "Orthographe de la question corrigée",
     "sentences_mean": "Phrases (moyenne)", "words_mean": "Mots (moyenne)",
     "copy_max_mean": "Plus longue copie (car.)", "seconds_mean": "Secondes (moyenne)",
 }

@@ -144,10 +144,13 @@ def replay_errors(pipe, task, r):
                      ("regenerated", "répète une réponse précédente"),
                      ("dropped_repeats", "phrase déjà dite dans l'historique"),
                      ("sector_fallback", "nie les projets du secteur"),
-                     ("exact_fallback", "fiche exacte : reformulation retouchée")):
+                     ("exact_fallback", "fiche exacte : reformulation retouchée"),
+                     ("vocab_fixed", "graphie hors corpus corrigée")):
         if tr.get(key):
             detail = ""
-            if key in ("guard_figures", "guard_names"):
+            if key == "vocab_fixed":
+                detail = " : " + ", ".join(f"{a} -> {b}" for a, b in tr[key])
+            elif key in ("guard_figures", "guard_names"):
                 # Le pipeline imprime « VÉRIF : … -> X, Y » : on reprend les éléments.
                 found = [ln.split("->", 1)[1].strip() for ln in (out.get("log") or "").splitlines()
                          if ln.startswith("VÉRIF") and "->" in ln]
