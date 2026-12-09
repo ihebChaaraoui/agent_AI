@@ -1884,7 +1884,10 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         grounded = best >= min_score
         cautious = False
     else:
-        in_scope = bool(_SCOPE.search(norm_query))
+        # « Qui est le PDG ? », « who is the boss? » : une question de rôle qui ne
+        # nomme personne d'autre porte sur SoWhen?, même si le mot (pdg, patron,
+        # owner…) n'est ni dans _SCOPE ni dans les extraits (qui disent « CEO »).
+        in_scope = bool(_SCOPE.search(norm_query)) or _about_sowhen(norm_query)
         overlap = _overlap(_content_terms(query), hits)
         grounded = best >= min_score and (in_scope or overlap)
         cautious = (not grounded) and best >= soft_score and in_scope and overlap

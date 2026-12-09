@@ -130,7 +130,10 @@ def test_cited_corpus_name_is_not_out_of_scope(pipe, question):
 @pytest.mark.parametrize("question", [
     "qui dirige owhen", "qui dirige la boîte ?", "qui dirige l'entreprise",
     "qui a fondé l'agence ?", "qui dirige ?", "qui est le CEO ?",
-    "c qui le patron de ta boite", "who founded the company?"])
+    "c qui le patron de ta boite", "who founded the company?",
+    # Mot de rôle absent de _SCOPE et des extraits (qui disent « CEO »).
+    "qui est le pdg ?", "Qui est le patron ?", "Qui est le président ?",
+    "who is the ceo", "who is the boss?", "who is the owner?"])
 def test_role_question_about_sowhen_is_answered(pipe, question):
     # Posée à l'assistant du studio, une question de rôle sans autre nom (ou avec
     # « la boîte », une faute sur la marque) porte sur SoWhen?.
@@ -145,7 +148,9 @@ def test_role_of_other_entity_still_fixed(pipe, question):
     assert cap["route"] == "fixed:role"
 
 
-@pytest.mark.parametrize("question", ["Vous travaillez avec Toyota ?", "c qui iheb"])
+@pytest.mark.parametrize("question", [
+    "Vous travaillez avec Toyota ?", "c qui iheb", "qui est le pdg de Toyota ?",
+    "who is the ceo of Apple?"])
 def test_name_absent_from_corpus_still_refused(pipe, question):
     cap, _ = capture(pipe, question)
     assert cap["route"].startswith("fixed:")
