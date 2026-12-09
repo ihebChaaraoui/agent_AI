@@ -1015,6 +1015,19 @@ def _set_lora_scale(scale):
 _SOWHEN_JA = re.compile(r"ソ[ーウェンワ]{1,4}\??")
 
 
+def _base_chat(payload):
+    """Appel du modèle de base : LoRA neutralisé (sinon il répond au lieu de
+    traduire ou corriger), sous le verrou du serveur."""
+    with _LLM_LOCK:
+        disabled = _set_lora_scale(0.0)
+        try:
+            data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
+        finally:
+            if disabled:
+                _set_lora_scale(1.0)
+    return data["choices"][0]["message"]["content"].strip()
+
+
 def translate(text, target, max_tokens=900):
     """Traduction à température 0, LoRA neutralisé (sinon il répond) ; noms,
     chiffres et produits inchangés."""
@@ -1030,20 +1043,176 @@ def translate(text, target, max_tokens=900):
     messages.append({"role": "user", "content": f"<text>\n{text}\n</text>"})
     payload = {"messages": messages, "temperature": 0, "repeat_penalty": 1.05,
                "max_tokens": max(150, min(max_tokens, len(text)))}
-    with _LLM_LOCK:
-        disabled = _set_lora_scale(0.0)
-        try:
-            data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
-        finally:
-            if disabled:
-                _set_lora_scale(1.0)
-    out = data["choices"][0]["message"]["content"].strip()
+    out = _base_chat(payload)
     if target == "Japanese":
         out = _SOWHEN_JA.sub("SoWhen?", out)
     return out
 
 
 _JA_CHARS = re.compile(r"[぀-ヿ一-鿿]")
+
+
+# -- correction de la question --------------------------------------------------
+# Le modèle de base (LoRA coupé, température 0) corrige orthographe, grammaire et
+# écriture SMS, avant le routage, la recherche et la génération. Elle n'est
+# gardée que si same_meaning() la juge fidèle ; sinon la question d'origine sert.
+_CORRECT_SYSTEM = (
+    "Tu corriges l'orthographe, la grammaire, la ponctuation et l'écriture SMS "
+    "d'une question posée à l'assistant du studio SoWhen?. Tu ne changes pas le sens, "
+    "tu ne réponds pas, tu ne traduis pas, tu ne reformules pas plus que nécessaire. "
+    "Noms propres, chiffres et négations restent tels quels. Si la question est "
+    "déjà correcte, recopie-la. Réponds uniquement par la question corrigée.")
+_CORRECT_SYSTEM_EN = (
+    "You correct spelling, grammar, punctuation and text-speak in an English "
+    "question to the assistant of the SoWhen? studio. Keep it in English. Do not "
+    "change its meaning, do not answer it, do not translate it, do not rephrase more "
+    "than needed. Proper names, numbers and negations stay as they are. If the "
+    "question is already correct, copy it. Reply only with the corrected question.")
+_CORRECT_EXAMPLES_EN = [
+    ("wat do u do for valeo", "What do you do for Valeo?"),
+    ("wich client you work with", "Which clients have you worked with?"),
+    ("u never work for renault ?", "You never worked for Renault?"),
+    ("Is SoWhen? Qualiopi certified?", "Is SoWhen? Qualiopi certified?"),
+]
+_CORRECT_EXAMPLES = [
+    ("te qui", "T'es qui ?"),
+    ("vs fet koi pr michelin", "Vous faites quoi pour Michelin ?"),
+    ("cmb ca coute un stand vr", "Combien ça coûte, un stand VR ?"),
+    ("c ou vos bureau", "C'est où, vos bureaux ?"),
+    ("vous avez jamais bosser avec renault", "Vous n'avez jamais bossé avec Renault ?"),
+    ("c koi la VR", "C'est quoi, la VR ?"),
+    ("pk vous faites de la 3D", "Pourquoi vous faites de la 3D ?"),
+    ("Qu'avez-vous réalisé pour Alstom ?", "Qu'avez-vous réalisé pour Alstom ?"),
+]
+_CORRECT_MAX_CHARS = 300
+_CORRECTED = {}
+# Écriture SMS courante -> forme pleine, pour comparer les mots avant/après.
+_SMS = {
+    "koi": "quoi", "ki": "qui", "kel": "quel", "kelle": "quelle", "keske": "qu est ce que",
+    "c": "c est", "cest": "c est", "pk": "pourquoi", "pq": "pourquoi", "cmb": "combien",
+    "cb": "combien", "bcp": "beaucoup", "stp": "s il te plait", "svp": "s il vous plait",
+    "tt": "tout", "ts": "tous", "ds": "dans", "mm": "meme", "dc": "donc", "qd": "quand",
+    "pr": "pour", "vs": "vous", "ac": "avec", "avc": "avec", "tjr": "toujours",
+    "tjrs": "toujours", "jsp": "je sais pas", "fet": "faites", "u": "you", "r": "are",
+    "ur": "your", "wat": "what", "pls": "please", "plz": "please", "thx": "thanks",
+}
+
+
+# Sigles courts qu'une correction ne doit pas faire disparaître (« ca 2025 » est
+# le chiffre d'affaires, pas « c'est en 2025 »).
+_KEEP_SHORT = {"ca", "rh", "ia", "ai", "vr", "ar", "xr", "3d", "ht", "ttc", "rse", "b2b"}
+# Mots interrogatifs : les perdre change la question (« c'est quoi un X » n'est
+# pas « c'est un X ? », « pk » n'est pas « peut-on »).
+_ASK_WORDS = {"quoi", "qui", "quand", "combien", "comment", "pourquoi", "quel",
+              "quelle", "quels", "quelles", "what", "who", "when", "how", "why",
+              "which", "where"}
+
+
+# Auxiliaires qu'une correction grammaticale ajoute ou retire sans changer le sens
+# (« how much cost » -> « how much does … cost »).
+_AUX_WORDS = {"does", "did", "are", "was", "were", "has", "have", "had", "been",
+              "will", "would", "can", "could", "avez", "etes", "sont", "peux", "peut",
+              "pouvez"}
+
+
+def _expand_sms(norm):
+    return " ".join(_SMS.get(w, w) for w in norm.split())
+
+
+def _close(a, b):
+    return (a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+            or (len(a) >= 4 and (b.startswith(a) or a.startswith(b))))
+
+
+def same_meaning(original, corrected):
+    """(True, "") si `corrected` est une correction fidèle de `original` ; sinon
+    (False, raison). Déterministe : mêmes chiffres, même négation, aucun nom propre
+    perdu ou ajouté, aucun mot de contenu ajouté ou retiré (fautes et écriture SMS
+    mises à part), longueur comparable."""
+    if not corrected.strip() or "\n" in corrected.strip():
+        return False, "vide ou plusieurs lignes"
+    if not (0.5 * len(original) - 5 <= len(corrected) <= 2 * len(original) + 15):
+        return False, "longueur"
+    if sorted(re.findall(r"\d+", original)) != sorted(re.findall(r"\d+", corrected)):
+        return False, "chiffres"
+    norm_o = _expand_sms(_normalize(original))
+    norm_c = _normalize(corrected)
+    if bool(_NEGATION.search(norm_o)) != bool(_NEGATION.search(norm_c)):
+        return False, "négation"
+    words_o, words_c = norm_o.replace("?", " ").split(), norm_c.replace("?", " ").split()
+    lost = sorted((set(_normalize(original).split()) & _KEEP_SHORT) - set(words_c))
+    if lost:
+        return False, "sigle retiré : " + ", ".join(lost)
+    asked = set(words_o) & _ASK_WORDS
+    if "quoi" in asked and " qu est ce " in f" {norm_c} ":
+        asked.discard("quoi")                     # « c'est quoi » = « qu'est-ce que »
+    lost = sorted(asked - set(words_c))
+    if lost:
+        return False, "mot interrogatif retiré : " + ", ".join(lost)
+    # Noms propres : ceux de l'original restent, aucun n'apparaît.
+    caps_o = {_normalize(w).strip() for w in re.findall(r"(?<!^)\b[A-Z][\w'’-]+", original.strip())}
+    caps_c = {_normalize(w).strip() for w in re.findall(r"(?<!^)\b[A-Z][\w'’-]+", corrected.strip())}
+    for name in caps_o:
+        if not any(_close(part, w) for part in name.split() for w in words_c):
+            return False, f"nom perdu : {name}"
+    for name in caps_c:
+        if not any(_close(part, w) for part in name.split() for w in words_o):
+            return False, f"nom ajouté : {name}"
+    content_o = {w for w in words_o if len(w) >= 3 and w not in _STOP | _AUX_WORDS}
+    content_c = {w for w in words_c if len(w) >= 3 and w not in _STOP | _AUX_WORDS}
+    added = [w for w in content_c if not any(_close(w, o) for o in words_o)]
+    dropped = [w for w in content_o if not any(_close(w, c) for c in words_c)]
+    if added:
+        return False, "mot ajouté : " + ", ".join(sorted(added))
+    if dropped:
+        return False, "mot retiré : " + ", ".join(sorted(dropped))
+    return True, ""
+
+
+def _looks_correct(text, known):
+    """Question déjà propre : commence par une majuscule et tous ses mots (accents
+    compris) existent dans le corpus. On ne paie pas alors l'appel au modèle."""
+    words = _WORD_RAW.findall(text)
+    return bool(words) and text.strip()[:1].isupper() and all(
+        w.lower() in known for w in words)
+
+
+_WORD_RAW = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9]*")
+
+
+def correct_question(text, lang, known=frozenset()):
+    """(question corrigée, True) si le modèle de base l'a corrigée sans en changer
+    le sens ; (text, False) sinon, ou si la correction est coupée, inutile
+    (`known` : mots du corpus) ou indisponible."""
+    if (not config.CORRECT_QUESTIONS or lang == "ja" or _JA_CHARS.search(text)
+            or not text.strip() or len(text) > _CORRECT_MAX_CHARS
+            or _looks_correct(text, known)):
+        return text, False
+    if text in _CORRECTED:
+        return _CORRECTED[text]
+    system, examples = ((_CORRECT_SYSTEM_EN, _CORRECT_EXAMPLES_EN) if lang == "en"
+                        else (_CORRECT_SYSTEM, _CORRECT_EXAMPLES))
+    messages = [{"role": "system", "content": system}]
+    for src, out in examples:
+        messages += [{"role": "user", "content": f"<text>{src}</text>"},
+                     {"role": "assistant", "content": out}]
+    messages.append({"role": "user", "content": f"<text>{text}</text>"})
+    payload = {"messages": messages, "temperature": 0, "repeat_penalty": 1.0,
+               "max_tokens": max(40, len(text) + 30)}
+    try:
+        out = _base_chat(payload)
+    except Exception as e:                       # serveur absent : question telle quelle
+        print("(correction indisponible :", e, ")")
+        return text, False
+    out = re.sub(r"</?text>", "", out).strip().strip('"«» ').strip()
+    ok, why = same_meaning(text, out)
+    if not ok:
+        print(f"(correction écartée, {why} : {out})")
+    result = (out, True) if ok and out != text.strip() else (text, False)
+    if len(_CORRECTED) > 2000:
+        _CORRECTED.clear()
+    _CORRECTED[text] = result
+    return result
 
 
 def is_japanese(text):
@@ -1508,6 +1677,15 @@ def answer_one(q, embedder, emb, docs, args, history=None, collect=False, trace=
         q_work, more = vocab.fix_question(q_work)
         q_fixes += more
         print("(question traduite :", q_work + ")")
+    else:
+        # Fautes, grammaire, écriture SMS : « te qui » -> « Tu es qui ? ». La
+        # question corrigée sert au routage, à la recherche et au modèle.
+        q_work, corrected = correct_question(q, lang, vocab.known)
+        if corrected:
+            # Le modèle peut perdre une graphie du corpus (« MetaHuman » -> « métahuman »).
+            q_work, _ = vocab.fix_question(q_work)
+            print("(question corrigée :", q_work + ")")
+            _trace(question_corrected=q_work)
     if q_fixes:
         print("(orthographe de la question :",
               ", ".join(f"{a} -> {b}" for a, b in q_fixes) + ")")

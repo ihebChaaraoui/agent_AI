@@ -31,6 +31,10 @@ LORA_GGUF = GGUF_DIR / os.environ.get("SOWHEN_LORA", "sowhen-lora-adapter-v5.ggu
 # entraîné sur des réponses japonaises).
 JA_DIRECT = os.environ.get("SOWHEN_JA_DIRECT", "0") == "1"
 
+# Question de l'utilisateur corrigée (orthographe, grammaire, écriture SMS) par le
+# modèle de base avant le routage et la recherche ; SOWHEN_CORRECT=0 pour couper.
+CORRECT_QUESTIONS = os.environ.get("SOWHEN_CORRECT", "1") == "1"
+
 GGUF_PORT = int(os.environ.get("GGUF_PORT", "8091"))
 MIN_RETRIEVAL_SCORE = 0.61
 

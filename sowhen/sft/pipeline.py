@@ -62,7 +62,8 @@ class Pipeline:
     @contextlib.contextmanager
     def _patched(self, ask, ask_conversation, fr=None):
         c = self.c
-        saved = (c.ask, c.ask_conversation, c.translate, c.post, config.JA_DIRECT)
+        saved = (c.ask, c.ask_conversation, c.translate, c.post, config.JA_DIRECT,
+                 config.CORRECT_QUESTIONS)
 
         def translate(text, target, max_tokens=900):
             if target == "French" and fr:
@@ -75,10 +76,14 @@ class Pipeline:
 
         c.ask, c.ask_conversation, c.translate, c.post = ask, ask_conversation, translate, post
         config.JA_DIRECT = True
+        # La correction de la question appelle le modèle : coupée, le jeu v6 a été
+        # capturé sans elle et doit se rejouer à l'identique.
+        config.CORRECT_QUESTIONS = False
         try:
             yield
         finally:
-            c.ask, c.ask_conversation, c.translate, c.post, config.JA_DIRECT = saved
+            (c.ask, c.ask_conversation, c.translate, c.post, config.JA_DIRECT,
+             config.CORRECT_QUESTIONS) = saved
 
     def _run(self, question, history, fr, ask, ask_conversation):
         trace = {}

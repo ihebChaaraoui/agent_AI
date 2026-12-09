@@ -169,6 +169,7 @@ def pipeline_flags(trace, final):
         "exact_fallback": bool(trace.get("exact_fallback")),
         "vocab_fixed": bool(trace.get("vocab_fixed")),
         "question_fixed": bool(trace.get("question_fixed")),
+        "question_corrected": bool(trace.get("question_corrected")),
         "changed_by_pipeline": bool(gen) and checked is not None and checked != gen,
     }
 
@@ -260,7 +261,8 @@ BOOL_METRICS = ["leak", "figures", "names", "first_person", "register_error",
                 "retrieval_hit"]
 PIPE_METRICS = ["fixed_message", "changed_by_pipeline", "guard_figures", "guard_names",
                 "role_unconfirmed", "regenerated", "dropped_repeats", "sector_fallback",
-                "exact_fallback", "vocab_fixed", "question_fixed"]
+                "exact_fallback", "vocab_fixed", "question_fixed",
+                "question_corrected"]
 
 
 def _group_key(row):
@@ -308,6 +310,7 @@ _LABELS = {
     "exact_fallback": "Repli fiche exacte",
     "vocab_fixed": "Orthographe de la réponse corrigée",
     "question_fixed": "Orthographe de la question corrigée",
+    "question_corrected": "Question corrigée par le modèle",
     "sentences_mean": "Phrases (moyenne)", "words_mean": "Mots (moyenne)",
     "copy_max_mean": "Plus longue copie (car.)", "seconds_mean": "Secondes (moyenne)",
 }
