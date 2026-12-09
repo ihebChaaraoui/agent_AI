@@ -26,7 +26,8 @@ import unicodedata
 import urllib.request
 
 from . import config
-from .gguf_client import build_messages, healthy, post, start_server, url
+from .gguf_client import (build_messages, chat_completion, healthy, post, start_server,
+                          url)
 from .rag import get_embedder, load_rag, retrieve
 from .textcheck import unverified_numbers
 from .vocab import vocabulary
@@ -808,7 +809,7 @@ def ask(question, hits, port=config.GGUF_PORT, max_tokens=300, temperature=0.0,
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.2}
     with _LLM_LOCK:
-        data = post(port, "/v1/chat/completions", payload)
+        data = chat_completion(payload, port)
     answer = data["choices"][0]["message"]["content"].strip()
     return _trim_unfinished(answer, data), data
 
@@ -1044,7 +1045,7 @@ def _base_chat(payload):
     with _LLM_LOCK:
         disabled = _set_lora_scale(0.0)
         try:
-            data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
+            data = chat_completion(payload, config.GGUF_PORT)
         finally:
             if disabled:
                 _set_lora_scale(1.0)
@@ -1293,7 +1294,7 @@ def ask_conversation(question, max_tokens=200, temperature=0.3, history=None,
     payload = {"messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "repeat_penalty": 1.15}
     with _LLM_LOCK:
-        data = post(config.GGUF_PORT, "/v1/chat/completions", payload)
+        data = chat_completion(payload, config.GGUF_PORT)
     answer = data["choices"][0]["message"]["content"].strip()
     return _trim_unfinished(answer, data), data
 

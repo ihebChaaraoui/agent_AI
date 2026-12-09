@@ -35,6 +35,10 @@ JA_DIRECT = os.environ.get("SOWHEN_JA_DIRECT", "0") == "1"
 # modèle de base avant le routage et la recherche ; SOWHEN_CORRECT=0 pour couper.
 CORRECT_QUESTIONS = os.environ.get("SOWHEN_CORRECT", "1") == "1"
 
+# Appels au modèle (/v1/chat/completions) : « langchain » (ChatOpenAI) ou « http »
+# (urllib, client d'origine). Sans langchain-openai installé, repli sur http.
+LLM_BACKEND = os.environ.get("SOWHEN_LLM", "langchain").strip().lower()
+
 GGUF_PORT = int(os.environ.get("GGUF_PORT", "8091"))
 MIN_RETRIEVAL_SCORE = 0.61
 

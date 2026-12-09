@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30
 numpy==2.5.4
 sentence-transformers==5.2.0
 transformers==5.5.0
+langchain-openai==1.8.8

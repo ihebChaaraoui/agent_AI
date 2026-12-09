@@ -29,6 +29,55 @@ def post(port, path, payload, timeout=600):
         return json.loads(r.read().decode("utf-8"))
 
 
+# -- génération : LangChain ou HTTP -------------------------------------------------
+# Les deux backends envoient la même requête à llama-server : mêmes messages, et
+# max_tokens, repeat_penalty… passés tels quels (LangChain les met dans le corps
+# JSON par extra_body ; sinon il enverrait max_completion_tokens). Ils rendent le
+# même dict, forme OpenAI : choices[0].message.content, choices[0].finish_reason,
+# usage.
+_CLIENTS = {}
+_LANGCHAIN = None            # None : pas encore essayé ; False : indisponible
+
+
+def _chat_openai():
+    global _LANGCHAIN
+    if _LANGCHAIN is None:
+        try:
+            from langchain_openai import ChatOpenAI
+            _LANGCHAIN = ChatOpenAI
+        except Exception as e:                       # paquet absent ou cassé
+            print(f"(LangChain indisponible : {e} — appel HTTP direct)")
+            _LANGCHAIN = False
+    return _LANGCHAIN or None
+
+
+def _langchain_client(port, temperature, timeout):
+    key = (url(port), temperature, timeout)
+    if key not in _CLIENTS:
+        _CLIENTS[key] = _chat_openai()(
+            base_url=url(port) + "/v1", api_key="sk-local", model="local",
+            temperature=temperature, timeout=timeout, max_retries=0)
+    return _CLIENTS[key]
+
+
+def _langchain_completion(payload, port, timeout):
+    body = {k: v for k, v in payload.items() if k not in ("messages", "temperature")}
+    llm = _langchain_client(port, payload.get("temperature"), timeout)
+    msg = llm.invoke(payload["messages"], extra_body=body)
+    meta = msg.response_metadata or {}
+    return {"choices": [{"index": 0, "finish_reason": meta.get("finish_reason"),
+                         "message": {"role": "assistant", "content": msg.content}}],
+            "usage": dict(meta.get("token_usage") or {}),
+            "model": meta.get("model_name"), "backend": "langchain"}
+
+
+def chat_completion(payload, port=config.GGUF_PORT, timeout=600):
+    """POST /v1/chat/completions, par LangChain (config.LLM_BACKEND) ou en HTTP."""
+    if config.LLM_BACKEND != "http" and _chat_openai():
+        return _langchain_completion(payload, port, timeout)
+    return post(port, "/v1/chat/completions", payload, timeout)
+
+
 def healthy(port=config.GGUF_PORT):
     try:
         with urllib.request.urlopen(url(port) + "/health", timeout=3) as r:

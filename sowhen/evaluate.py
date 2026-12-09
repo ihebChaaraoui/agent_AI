@@ -193,13 +193,18 @@ def cmd_run(a):
                            min_score=config.MIN_RETRIEVAL_SCORE,
                            soft_min_score=c.SOFT_MIN_SCORE)
     calls = defaultdict(int)
-    real_post = c.post
+    real_post, real_chat = c.post, c.chat_completion
 
     def counting_post(port, path, payload, timeout=600):
         calls[path] += 1
         return real_post(port, path, payload, timeout)
 
-    c.post = counting_post
+    def counting_chat(payload, port=config.GGUF_PORT, timeout=600):
+        # Génération (LangChain ou HTTP) : comptée comme avant, sous son chemin.
+        calls["/v1/chat/completions"] += 1
+        return real_chat(payload, port, timeout)
+
+    c.post, c.chat_completion = counting_post, counting_chat
     if a.no_lora and not c._set_lora_scale(0.0):
         raise SystemExit("--no-lora : impossible de couper l'adaptateur (serveur sans --lora ?)")
     RUNS_DIR.mkdir(exist_ok=True)
@@ -247,7 +252,7 @@ def cmd_run(a):
                     print(f"[{n}/{len(items)}] {item['id']} {row['arm']} "
                           f"route={trace.get('route')} {row['seconds']}s", flush=True)
     finally:
-        c.post = real_post
+        c.post, c.chat_completion = real_post, real_chat
         if a.no_lora:
             c._set_lora_scale(1.0)
     summary = summarize(rows)
