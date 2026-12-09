@@ -48,6 +48,9 @@ _FACTUAL = re.compile(
 _IDENTITY = [re.compile(p) for p in (
     r"\bcomment (ca )?va\b|\bca va\b",
     r"\bqui (es|etes) ?-?(tu|vous)\b|\btu es qui\b|\bt es qui\b|\bqui t es\b",
+    # Écrit vite : « te qui », « tes qui », « t qui », « t ki », « vous êtes qui ».
+    r"\b(t|te|tes|t es|tu es)\s+(qui|ki)\b|\bki (es|est) ?-?tu\b"
+    r"|\b(vous etes|vs etes) (qui|ki)\b|\bqui vous etes\b",
     r"\bqui (est|es) ?-?tu\b|\bc est qui (toi|vous)\b|\bqui c est toi\b",
     r"\bton role\b|\bquel est ton role\b|\bton but\b|\bton nom\b",
     r"\bcomment (tu )?t appelles\b|\bcomment t appelles tu\b",

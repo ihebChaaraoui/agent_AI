@@ -101,6 +101,21 @@ def test_small_talk(pipe, question):
     assert cap["route"] == "smalltalk"
 
 
+@pytest.mark.parametrize("question", [
+    "te qui", "te qui ?", "tes qui", "t qui ?", "t ki", "salut, te qui ?",
+    "vous êtes qui ?", "ki es-tu", "t'es qui ?"])
+def test_who_are_you_written_fast(pipe, question):
+    cap, _ = capture(pipe, question)
+    assert cap["route"] == "smalltalk"
+
+
+@pytest.mark.parametrize("question", [
+    "tu sais qui a fait le stand Michelin ?", "t'as qui comme clients ?"])
+def test_qui_in_a_real_question_is_not_small_talk(pipe, question):
+    cap, _ = capture(pipe, question)
+    assert cap["route"] != "smalltalk"
+
+
 def test_japanese_small_talk(pipe):
     cap, _ = capture(pipe, "ありがとうございます", fr="Merci beaucoup")
     assert cap["route"] == "smalltalk"
